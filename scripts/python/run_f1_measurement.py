@@ -269,12 +269,44 @@ def export_tracy_zones(exporter: Path, trace_path: Path, run_dir: Path) -> list[
     return errors
 
 
+def training_config_lines(template_text: str, replacements: dict[str, Path], *,
+                          profile_search_stages: bool, negative_row_cache: bool,
+                          profile_external_row_lookups: bool) -> list[str]:
+    """Build measurement config overrides without changing the F1 workload profile."""
+    seen: set[str] = set()
+    lines: list[str] = []
+    forbidden = ("profile_search_stages", "negative_row_cache_enabled", "profile_external_row_lookups")
+    for line in template_text.splitlines():
+        key, separator, _ = line.partition("=")
+        if separator and key in forbidden:
+            raise RuntimeError(f"F1 template must not set {key}")
+        if separator and key in replacements:
+            if key in seen:
+                raise RuntimeError(f"duplicate configuration key: {key}")
+            seen.add(key)
+            line = f"{key}={replacements[key]}"
+        lines.append(line)
+    if seen != replacements.keys():
+        raise RuntimeError(f"missing configuration keys: {sorted(replacements.keys() - seen)}")
+    if profile_search_stages:
+        lines.append("profile_search_stages=true")
+    lines.append(f"negative_row_cache_enabled={'true' if negative_row_cache else 'false'}")
+    lines.append(f"profile_external_row_lookups={'true' if profile_external_row_lookups else 'false'}")
+    return lines
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trainer", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--batch-cap", type=int, default=8)
     parser.add_argument("--run-id")
+    parser.add_argument("--negative-row-cache", choices=("on", "off"), default="on",
+                        help="enable or disable negative row caching for a controlled comparison")
+    parser.add_argument("--profile-search-stages", action="store_true",
+                        help="enable intrusive per-decision stage clocks for diagnostic runs")
+    parser.add_argument("--profile-external-row-lookups", action="store_true",
+                        help="enable intrusive per-store-lookup clocks for diagnostic runs")
     parser.add_argument("--tracy", action="store_true",
                         help="capture an explicit Tracy-enabled F1 trainer")
     parser.add_argument("--tracy-capture-path", type=Path,
@@ -326,17 +358,10 @@ def main() -> int:
     replacements = {"storage_directory": store, "output_path": run_dir / "policy.mwfb",
                     "report_path": run_dir / "report.json", "checkpoint_dir": run_dir / "checkpoints",
                     "log_path": run_dir / "training.log"}
-    seen: set[str] = set()
-    config_lines = []
-    for line in TEMPLATE.read_text(encoding="utf-8").splitlines():
-        key, separator, _ = line.partition("=")
-        if separator and key in replacements:
-            if key in seen:
-                raise RuntimeError(f"duplicate configuration key: {key}")
-            seen.add(key); line = f"{key}={replacements[key]}"
-        config_lines.append(line)
-    if seen != replacements.keys():
-        raise RuntimeError(f"missing configuration keys: {sorted(replacements.keys() - seen)}")
+    config_lines = training_config_lines(TEMPLATE.read_text(encoding="utf-8"), replacements,
+        profile_search_stages=args.profile_search_stages,
+        negative_row_cache=args.negative_row_cache == "on",
+        profile_external_row_lookups=args.profile_external_row_lookups)
     config.write_text("\n".join(config_lines) + "\n", encoding="utf-8")
     trainer_hash, bucket_hash = sha256(trainer), sha256(BUCKETS)
     config_hash = sha256(config)
@@ -357,18 +382,22 @@ def main() -> int:
                     "maximum_sparse_rows": 5_000_000, "maximum_sparse_values": 100_000_000,
                     "public_catalog_cache_bytes": 67_108_864, "row_page_cache_bytes": 268_435_456},
                 "diagnostic_overrides": {"batch_argument": args.batch_cap, "deadline_seconds": args.seconds,
-                    "fresh_output_paths": str(run_dir)}, "input_hashing": "completed before trainer launch; may warm the OS file cache",
+                    "fresh_output_paths": str(run_dir), "profile_search_stages": args.profile_search_stages,
+                    "profile_external_row_lookups": args.profile_external_row_lookups,
+                    "external_row_lookup_profile_scope": "per row-index ExternalRecordStore lookup under the store lock; includes cache/filter/index/run/read work, excludes mutex wait, and overlaps lower-level read timers",
+                    "external_row_lookup_profile_overhead": "disabled by default; enabled mode adds steady_clock reads around every row-presence store lookup and can materially perturb lookup-heavy timings",
+                    "negative_row_cache_enabled": args.negative_row_cache == "on"}, "input_hashing": "completed before trainer launch; may warm the OS file cache",
                 "total_physical_memory_bytes": physical_memory_total()}
     if args.tracy:
         trace_path = run_dir / f"{run_id}.tracy"
         manifest["tracy"] = {"enabled": True, "client_version": "0.14.1",
             "capture_executable": str(tracy_capture), "capture_sha256": sha256(tracy_capture),
             "capture_arguments": ["-o", str(trace_path), "-a", "127.0.0.1", "-p", str(args.tracy_port),
-                                  "-f", "-s", str(args.seconds + 30), "-m", "1"],
+                                  "-f", "-s", str(args.seconds + 30), "-m", "6"],
             "csv_export_executable": str(tracy_csvexport), "csv_export_sha256": sha256(tracy_csvexport),
             "trace_path": str(trace_path), "trace_in_handoff": False,
             "sampling": False, "callstacks": False, "allocation_events": False,
-            "capture_memory_limit_percent": 1,
+            "capture_memory_limit_percent": 6,
             "connection_timeout_seconds": min(60, args.seconds)}
     else:
         manifest["tracy"] = {"enabled": False}
@@ -397,6 +426,7 @@ def main() -> int:
     tracy_connect_deadline: float | None = None
     tracy_connect_timeout_seconds = min(60, args.seconds)
     tracy_errors: list[str] = []
+    tracy_capture_ended_before_trainer = False
     trace_path = run_dir / f"{run_id}.tracy" if args.tracy else None
     deadline_event = threading.Event()
     scan_jobs: queue.Queue[tuple[str, float, int] | None] = queue.Queue(maxsize=1)
@@ -448,8 +478,7 @@ def main() -> int:
     try:
         if args.tracy:
             assert tracy_capture is not None and trace_path is not None
-            tracy_arguments = [str(tracy_capture), "-o", str(trace_path), "-a", "127.0.0.1",
-                               "-p", str(args.tracy_port), "-f", "-s", str(args.seconds + 30), "-m", "1"]
+            tracy_arguments = [str(tracy_capture), *manifest["tracy"]["capture_arguments"]]
             if os.name == "nt":
                 capture_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 with (run_dir / "tracy_capture.stderr.log").open("wb") as capture_stderr:
@@ -502,24 +531,33 @@ def main() -> int:
                             manifest["tracy"]["connected_utc"] = connected_utc
                             emit({"event": "tracy_connected", "utc": connected_utc,
                                   "connection_gap_seconds": connection_gap, "capture_pid": tracy_process.pid if tracy_process else None})
-                    if tracy_process is None or tracy_process.poll() is not None:
-                        stop_reason = "Tracy capture process exited while trainer was running"
-                        stop_class = "failure"
-                        emit({"event": "tracy_capture_failure", "utc": utc_now(), "reason": stop_reason,
-                              "exit_code": tracy_process.returncode if tracy_process else None})
-                        process.terminate()
-                        try: process.wait(timeout=10)
-                        except subprocess.TimeoutExpired: process.kill(); process.wait(timeout=5)
-                        break
-                    if tracy_connected_at is None and tracy_connect_deadline is not None and time.monotonic() >= tracy_connect_deadline:
-                        stop_reason = "Tracy collector did not connect before the bounded connection timeout"
-                        stop_class = "failure"
-                        emit({"event": "tracy_connection_failure", "utc": utc_now(), "reason": stop_reason,
-                              "timeout_seconds": tracy_connect_timeout_seconds})
-                        process.terminate()
-                        try: process.wait(timeout=10)
-                        except subprocess.TimeoutExpired: process.kill(); process.wait(timeout=5)
-                        break
+                    if not tracy_capture_ended_before_trainer and (tracy_process is None or tracy_process.poll() is not None):
+                        tracy_capture_ended_before_trainer = True
+                        exit_code_capture = tracy_process.returncode if tracy_process else None
+                        message = ("Tracy capture ended before the trainer; training continued without further capture. "
+                                   f"Capture exit code: {exit_code_capture}; configured memory cap: "
+                                   f"{manifest['tracy']['capture_memory_limit_percent']}% of physical memory. "
+                                   "The capture may have reached its memory cap or disconnected.")
+                        tracy_errors.append(message)
+                        emit({"event": "tracy_capture_ended_early", "utc": utc_now(),
+                              "reason": message, "exit_code": exit_code_capture,
+                              "memory_limit_percent": manifest["tracy"]["capture_memory_limit_percent"]})
+                        continue
+                    if (not tracy_capture_ended_before_trainer and tracy_connected_at is None
+                            and tracy_connect_deadline is not None and time.monotonic() >= tracy_connect_deadline):
+                        tracy_capture_ended_before_trainer = True
+                        message = ("Tracy collector did not connect before its bounded timeout; "
+                                   "training continued without Tracy.")
+                        tracy_errors.append(message)
+                        emit({"event": "tracy_connection_timeout", "utc": utc_now(),
+                              "reason": message, "timeout_seconds": tracy_connect_timeout_seconds})
+                        tracy_process.terminate()
+                        try: tracy_process.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            tracy_process.kill()
+                            try: tracy_process.wait(timeout=3)
+                            except subprocess.TimeoutExpired: tracy_errors.append("Tracy capture process could not be reaped after connection timeout")
+                        continue
                 if time.monotonic() >= deadline:
                     stop_reason = "absolute trainer deadline reached"; stop_class = "deadline"
                     emit({"event": "deadline_stop", "utc": utc_now(), "seconds": args.seconds})
@@ -669,7 +707,7 @@ def main() -> int:
                 stop_class = "deadline"; stop_reason = "absolute trainer deadline reached"
             if stop_class == "failure":
                 if exit_code == 0: stop_class = "diagnostic_completion"; stop_reason = "trainer completed"
-                else: stop_reason = f"trainer exited with code {exit_code}"
+                elif stop_reason == "trainer failure": stop_reason = f"trainer exited with code {exit_code}"
     except Exception as exc:
         stop_reason = str(exc); stop_class = "failure"
         if process and process.poll() is None:
@@ -712,6 +750,7 @@ def main() -> int:
                 tracy_errors.append("Tracy capture did not produce a nonempty trace")
             manifest["tracy"].update({"capture_pid": tracy_process.pid,
                 "capture_exit_code": tracy_process.returncode, "trace_bytes": trace_bytes,
+                "capture_ended_before_trainer": tracy_capture_ended_before_trainer,
                 "connection_gap_seconds": manifest["tracy"].get("connection_gap_seconds")})
             emit({"event": "tracy_capture_stopped", "utc": utc_now(), "pid": tracy_process.pid,
                   "exit_code": tracy_process.returncode, "trace_path": str(trace_path), "trace_bytes": trace_bytes,
@@ -744,7 +783,25 @@ def main() -> int:
     print(f"AI handoff: {handoff}")
     print(f"Summary: {run_dir / 'summary.md'}")
     if stop_class == "failure":
-        raise RuntimeError(f"Measurement failed: {stop_reason}. Evidence retained at {run_dir}")
+        print(f"Measurement failed: {stop_reason}", file=sys.stderr)
+        print(f"Trainer exit code: {exit_code}", file=sys.stderr)
+        stderr_path = run_dir / "stderr.log"
+        stdout_path = run_dir / "stdout.log"
+        journal_paths = sorted(run_dir.glob("training.log.diagnostics.*.jsonl"), key=lambda path: path.stat().st_mtime)
+        print(f"Trainer stderr: {stderr_path}", file=sys.stderr)
+        print(f"Trainer stdout: {stdout_path}", file=sys.stderr)
+        stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.is_file() else ""
+        stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace") if stdout_path.is_file() else ""
+        diagnostic_text = stderr_text.strip() or stdout_text.strip()
+        if diagnostic_text:
+            print("Trainer output tail:", file=sys.stderr)
+            print("\n".join(line[:500] for line in diagnostic_text.splitlines()[-12:]), file=sys.stderr)
+        else:
+            print("Trainer stdout and stderr contained no error text.", file=sys.stderr)
+        if journal_paths:
+            print(f"Latest trainer diagnostic journal: {journal_paths[-1]}", file=sys.stderr)
+        print(f"Monitor events: {monitor_path}", file=sys.stderr)
+        return 1
     return 0
 
 

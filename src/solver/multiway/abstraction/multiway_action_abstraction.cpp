@@ -78,47 +78,49 @@ namespace texas::solver::multiway
 			const MultiwayActionDescriptor* protected_action)
 		{
 			const auto actor = static_cast<std::size_t>(state.current_player());
-			std::vector<MultiwayActionDescriptor> unique;
-			unique.reserve(menu.size());
-			for (const auto& candidate : menu)
+			std::size_t unique_count = 0U;
+			for (std::size_t index = 0U; index < menu.size(); ++index)
 			{
-				const auto duplicate = std::find_if(unique.begin(), unique.end(),
+				const auto candidate = menu[index];
+				const auto unique_end = menu.begin() + static_cast<std::ptrdiff_t>(unique_count);
+				const auto duplicate = std::find_if(menu.begin(), unique_end,
 					[&candidate](const MultiwayActionDescriptor& existing) {
 						return existing.action == candidate.action && existing.target_street_contribution == candidate.target_street_contribution;
 					});
-				if (duplicate == unique.end())
+				if (duplicate == unique_end)
 				{
 					const auto successor = state.apply(candidate.action, candidate.target_street_contribution);
-					unique.push_back({ candidate.action, 0U,
-						successor.street_contributions()[actor], 0U });
+					menu[unique_count++] = { candidate.action, 0U,
+						successor.street_contributions()[actor], 0U };
 				}
 			}
+			menu.resize(unique_count);
 
 			const auto protected_match = [protected_action](const MultiwayActionDescriptor& action) {
 				return protected_action != nullptr && action.action == protected_action->action && action.target_street_contribution == protected_action->target_street_contribution;
 			};
-			while (unique.size() > MULTIWAY_MAX_ABSTRACTED_ACTIONS)
+			while (menu.size() > MULTIWAY_MAX_ABSTRACTED_ACTIONS)
 			{
-				auto remove = unique.end();
-				for (auto candidate = unique.begin(); candidate != unique.end(); ++candidate)
+				auto remove = menu.end();
+				for (auto candidate = menu.begin(); candidate != menu.end(); ++candidate)
 				{
 					if (!is_aggressive(candidate->action) || protected_match(*candidate))
 						continue;
 					const auto candidate_distance = protected_action == nullptr ? candidate->target_street_contribution : std::abs(candidate->target_street_contribution - protected_action->target_street_contribution);
-					const auto remove_distance = remove == unique.end() ? -1 : protected_action == nullptr ? remove->target_street_contribution
+					const auto remove_distance = remove == menu.end() ? -1 : protected_action == nullptr ? remove->target_street_contribution
 																										   : std::abs(remove->target_street_contribution - protected_action->target_street_contribution);
-					if (remove == unique.end() || candidate_distance > remove_distance || (candidate_distance == remove_distance && candidate->target_street_contribution > remove->target_street_contribution))
+					if (remove == menu.end() || candidate_distance > remove_distance || (candidate_distance == remove_distance && candidate->target_street_contribution > remove->target_street_contribution))
 					{
 						remove = candidate;
 					}
 				}
-				if (remove == unique.end())
+				if (remove == menu.end())
 				{
 					throw std::length_error("multiway action abstraction cannot compact required legal actions");
 				}
-				unique.erase(remove);
+				menu.erase(remove);
 			}
-			menu = MultiwayPublicBuilder::canonicalize_action_menu(state.snapshot(), std::move(unique));
+			menu = MultiwayPublicBuilder::canonicalize_action_menu(state.snapshot(), std::move(menu));
 		}
 
 	} // namespace

@@ -992,22 +992,60 @@ namespace texas::solver::multiway
 		std::chrono::steady_clock::time_point deadline)
 	{
 		TEXASSOLVER_PROFILE_SCOPE("multiway.traversal.root_batch");
+		const auto batch_started = std::chrono::steady_clock::now();
 		BatchRunContext context;
+		const auto record_batch_elapsed = [&]() noexcept {
+			const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - batch_started).count();
+			context.result.batch_elapsed_nanoseconds = elapsed > 0
+				? static_cast<std::uint64_t>(elapsed)
+				: 0U;
+		};
+		const auto phase_started = std::chrono::steady_clock::now();
 		prepare_batch_run(context, first_trajectory_id, trajectory_count, seed, iteration_weight, deadline);
+		context.result.prepare_phase_nanoseconds = static_cast<std::uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - phase_started).count());
+		const auto dispatch_started = std::chrono::steady_clock::now();
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.batch.dispatch_wait");
 			dispatch_batch(context);
 			wait_for_batch_workers();
 		}
+		context.result.dispatch_wait_phase_nanoseconds = static_cast<std::uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - dispatch_started).count());
+		const auto collect_started = std::chrono::steady_clock::now();
 		collect_worker_counters(context);
+		context.result.collect_phase_nanoseconds = static_cast<std::uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - collect_started).count());
+		const auto validation_started = std::chrono::steady_clock::now();
 		if (!assemble_worker_result(context))
+		{
+			context.result.validation_phase_nanoseconds = static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - validation_started).count());
+			record_batch_elapsed();
 			return std::move(context.result);
+		}
+		context.result.validation_phase_nanoseconds = static_cast<std::uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - validation_started).count());
 		context.coordinator_allocation_probe.emplace();
 		MultiwayAllocationProbeScope coordinator_allocation_scope(*context.coordinator_allocation_probe);
 		if (!admit_discovery(context))
+		{
+			record_batch_elapsed();
 			return std::move(context.result);
+		}
 		merge_batch_deltas(context);
+		const auto finalize_started = std::chrono::steady_clock::now();
 		finalize_batch_result(context);
+		context.result.finalize_phase_nanoseconds = static_cast<std::uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - finalize_started).count());
+		record_batch_elapsed();
 		return std::move(context.result);
 	}
 } // namespace texas::solver::multiway

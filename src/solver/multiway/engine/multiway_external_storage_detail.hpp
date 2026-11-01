@@ -253,10 +253,13 @@ namespace texas::solver::multiway
 		{
 			target.lookups = checked_add(target.lookups, source.lookups);
 			target.cache_hits = checked_add(target.cache_hits, source.cache_hits);
+			target.positive_cache_hits = checked_add(target.positive_cache_hits, source.positive_cache_hits);
+			target.negative_cache_hits = checked_add(target.negative_cache_hits, source.negative_cache_hits);
 			target.cache_misses = checked_add(target.cache_misses, source.cache_misses);
 			target.disk_reads = checked_add(target.disk_reads, source.disk_reads);
 			target.cache_evictions = checked_add(target.cache_evictions, source.cache_evictions);
 			target.read_nanoseconds = checked_add(target.read_nanoseconds, source.read_nanoseconds);
+			target.lookup_nanoseconds = checked_add(target.lookup_nanoseconds, source.lookup_nanoseconds);
 			target.page_cache_hits = checked_add(target.page_cache_hits, source.page_cache_hits);
 			target.page_cache_misses = checked_add(target.page_cache_misses, source.page_cache_misses);
 			target.page_cache_evictions = checked_add(target.page_cache_evictions, source.page_cache_evictions);

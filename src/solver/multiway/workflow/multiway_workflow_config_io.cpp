@@ -106,6 +106,15 @@ namespace texas::solver::multiway
 				result.public_catalog_cache_bytes = n();
 			else if (key == "row_page_cache_bytes")
 				result.row_page_cache_bytes = n();
+			else if (key == "negative_row_cache_enabled")
+			{
+				if (value == "true")
+					result.negative_row_cache_enabled = true;
+				else if (value == "false")
+					result.negative_row_cache_enabled = false;
+				else
+					throw std::invalid_argument("invalid negative_row_cache_enabled");
+			}
 			else if (key == "maximum_wal_bytes")
 				result.maximum_wal_bytes = n();
 			else if (key == "segment_target_bytes")
@@ -129,6 +138,24 @@ namespace texas::solver::multiway
 					result.synchronous_durability = false;
 				else
 					throw std::invalid_argument("invalid synchronous_durability");
+			}
+			else if (key == "profile_search_stages")
+			{
+				if (value == "true")
+					result.profile_search_stages = true;
+				else if (value == "false")
+					result.profile_search_stages = false;
+				else
+					throw std::invalid_argument("invalid profile_search_stages");
+			}
+			else if (key == "profile_external_row_lookups")
+			{
+				if (value == "true")
+					result.profile_external_row_lookups = true;
+				else if (value == "false")
+					result.profile_external_row_lookups = false;
+				else
+					throw std::invalid_argument("invalid profile_external_row_lookups");
 			}
 			else if (key == "max_decision_depth")
 				result.max_decision_depth = static_cast<std::uint32_t>(n());
@@ -268,6 +295,7 @@ namespace texas::solver::multiway
 			line("storage_directory", config.storage_directory.generic_string());
 			line("public_catalog_cache_bytes", config.public_catalog_cache_bytes);
 			line("row_page_cache_bytes", config.row_page_cache_bytes);
+			line("negative_row_cache_enabled", config.negative_row_cache_enabled ? "true" : "false");
 			line("maximum_wal_bytes", config.maximum_wal_bytes);
 			line("segment_target_bytes", config.segment_target_bytes);
 			line("compaction_fan_in", config.compaction_fan_in);
@@ -275,6 +303,8 @@ namespace texas::solver::multiway
 			line("disk_reserve_bytes", config.disk_reserve_bytes);
 			line("synchronous_durability", config.synchronous_durability ? "true" : "false");
 		}
+		line("profile_search_stages", config.profile_search_stages ? "true" : "false");
+		line("profile_external_row_lookups", config.profile_external_row_lookups ? "true" : "false");
 		line("max_decision_depth", config.max_decision_depth);
 		line("max_public_chance_depth", config.max_public_chance_depth);
 		line("deterministic_seed", config.deterministic_seed);

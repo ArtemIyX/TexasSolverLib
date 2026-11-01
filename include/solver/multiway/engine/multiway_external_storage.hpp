@@ -58,6 +58,11 @@ namespace texas::solver::multiway
 		// Set only when a synchronous aggregate training journal owns recovery for
 		// every append made through this component store.
 		bool aggregate_transaction_covers_append_recovery = false;
+		// Row-store comparison switch. Catalog and page stores keep their defaults.
+		bool cache_negative_lookups = true;
+		// Adds one steady-clock interval around each record-store lookup.
+		// Intended only for bounded diagnostics; disabled by default.
+		bool profile_row_lookups = false;
 
 		/** Validates storage limits against the record payload size. */
 		void validate(std::size_t payload_bytes) const;
@@ -79,10 +84,14 @@ namespace texas::solver::multiway
 	{
 		std::uint64_t lookups = 0U;
 		std::uint64_t cache_hits = 0U;
+		std::uint64_t positive_cache_hits = 0U;
+		std::uint64_t negative_cache_hits = 0U;
 		std::uint64_t cache_misses = 0U;
 		std::uint64_t disk_reads = 0U;
 		std::uint64_t cache_evictions = 0U;
 		std::uint64_t read_nanoseconds = 0U;
+		// Inclusive record-store lookup duration, including cache hits; excludes lock wait.
+		std::uint64_t lookup_nanoseconds = 0U;
 		std::uint64_t page_cache_hits = 0U;
 		std::uint64_t page_cache_misses = 0U;
 		std::uint64_t page_cache_evictions = 0U;
@@ -387,6 +396,7 @@ namespace texas::solver::multiway
 		{
 			std::uint64_t key = 0U;
 			bool valid = false;
+			bool found = false;
 			std::vector<std::uint8_t> payload;
 		};
 #pragma pack(pop)

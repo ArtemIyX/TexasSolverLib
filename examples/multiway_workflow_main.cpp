@@ -651,9 +651,11 @@ namespace
 		std::uint64_t admission = 0U;
 		std::uint64_t merge = 0U;
 		std::uint64_t elapsed = 0U;
+		std::uint64_t checkpoint_wall_nanoseconds = 0U;
 		std::uint64_t previous_monitor_nanoseconds = 0U;
 		std::uint64_t publication_monitor_nanoseconds = 0U;
 		std::uint64_t next_workflow_batch = 0U;
+		bool profile_external_row_lookups = false;
 	};
 #pragma pack(pop)
 
@@ -682,6 +684,7 @@ namespace
 		const texas::solver::multiway::MultiwayExternalStorageStats& previous)
 	{
 		out << "{\"runs\":" << now.run_count
+			<< ",\"lookups\":" << diagnostic_delta(now.lookups, previous.lookups)
 			<< ",\"publications\":" << diagnostic_delta(now.publications, previous.publications)
 			<< ",\"published_records\":" << diagnostic_delta(now.published_records, previous.published_records)
 			<< ",\"manifest_bytes\":" << diagnostic_delta(now.manifest_bytes_written, previous.manifest_bytes_written)
@@ -691,13 +694,26 @@ namespace
 			<< ",\"compaction_read_bytes\":" << diagnostic_delta(now.compaction_read_bytes, previous.compaction_read_bytes)
 			<< ",\"compaction_written_bytes\":" << diagnostic_delta(now.compaction_written_bytes, previous.compaction_written_bytes)
 			<< ",\"cache_hits\":" << diagnostic_delta(now.cache_hits, previous.cache_hits)
+			<< ",\"positive_cache_hits\":" << diagnostic_delta(now.positive_cache_hits, previous.positive_cache_hits)
+			<< ",\"negative_cache_hits\":" << diagnostic_delta(now.negative_cache_hits, previous.negative_cache_hits)
 			<< ",\"cache_misses\":" << diagnostic_delta(now.cache_misses, previous.cache_misses)
 			<< ",\"cache_evictions\":" << diagnostic_delta(now.cache_evictions, previous.cache_evictions)
+			<< ",\"disk_reads\":" << diagnostic_delta(now.disk_reads, previous.disk_reads)
 			<< ",\"page_cache_hits\":" << diagnostic_delta(now.page_cache_hits, previous.page_cache_hits)
 			<< ",\"page_cache_misses\":" << diagnostic_delta(now.page_cache_misses, previous.page_cache_misses)
 			<< ",\"page_cache_evictions\":" << diagnostic_delta(now.page_cache_evictions, previous.page_cache_evictions)
 			<< ",\"run_checks\":" << diagnostic_delta(now.run_checks, previous.run_checks)
-			<< ",\"read_ns\":" << diagnostic_delta(now.read_nanoseconds, previous.read_nanoseconds) << '}';
+			<< ",\"read_ns\":" << diagnostic_delta(now.read_nanoseconds, previous.read_nanoseconds)
+			<< ",\"lookup_ns\":" << diagnostic_delta(now.lookup_nanoseconds, previous.lookup_nanoseconds) << '}';
+	}
+
+	void write_batch_profile_stage(std::ostream& out, const char* name,
+		const texas::solver::multiway::MultiwaySearchProfileSnapshot& profile,
+		texas::solver::multiway::MultiwaySearchProfileStage stage)
+	{
+		const auto& checkpoint = profile.checkpoint(stage);
+		out << ",\"" << name << "_inclusive_ns\":" << checkpoint.elapsed_nanoseconds
+			<< ",\"" << name << "_calls\":" << checkpoint.calls;
 	}
 
 	void record_batch_diagnostics(const texas::solver::multiway::MultiwayBlueprintTrainingStatus& status,
@@ -710,6 +726,12 @@ namespace
 		std::ostringstream out;
 		out << "{\"event\":\"batch\",\"workflow_batch\":" << status.batches
 			<< ",\"invocation_batch\":" << status.batches - diagnostic.starting_batch
+			<< ",\"scheduled_trajectories\":" << status.last_batch_scheduled_trajectories
+			<< ",\"attempted_trajectories\":" << status.last_batch_attempted_trajectories
+			<< ",\"accepted_trajectories\":" << status.last_batch_accepted_trajectories
+			<< ",\"discarded_trajectories\":" << status.last_batch_discarded_trajectories
+			<< ",\"profile_external_row_lookups\":"
+			<< (diagnostic.profile_external_row_lookups ? "true" : "false")
 			<< ",\"storage_generation\":" << storage.training_generation
 			<< ",\"store_committed_batch\":" << storage.committed_batch
 			<< ",\"aggregate_commit_ns\":" << diagnostic_delta(storage.aggregate_commit_nanoseconds, diagnostic.previous.aggregate_commit_nanoseconds)
@@ -717,6 +739,22 @@ namespace
 			<< ",\"admission_ns\":" << diagnostic_delta(status.coordinator_admission_nanoseconds, diagnostic.admission)
 			<< ",\"merge_ns\":" << diagnostic_delta(status.merge_nanoseconds, diagnostic.merge)
 			<< ",\"elapsed_since_previous_batch_ns\":" << diagnostic_delta(status.elapsed_wall_nanoseconds, diagnostic.elapsed)
+			<< ",\"batch_runner_ns\":" << status.last_batch_elapsed_nanoseconds
+			<< ",\"runner_prepare_ns\":" << status.last_batch_prepare_phase_nanoseconds
+			<< ",\"runner_dispatch_wait_ns\":" << status.last_batch_dispatch_wait_phase_nanoseconds
+			<< ",\"runner_collect_ns\":" << status.last_batch_collect_phase_nanoseconds
+			<< ",\"runner_validation_ns\":" << status.last_batch_validation_phase_nanoseconds
+			<< ",\"runner_admission_ns\":" << status.last_batch_admission_phase_nanoseconds
+			<< ",\"runner_merge_ns\":" << status.last_batch_merge_phase_nanoseconds
+			<< ",\"runner_finalize_ns\":" << status.last_batch_finalize_phase_nanoseconds
+			<< ",\"checkpoint_previous_batch_ns\":"
+			<< diagnostic_delta(status.checkpoint_wall_nanoseconds, diagnostic.checkpoint_wall_nanoseconds)
+			<< ",\"stage_profile_enabled\":" << (status.last_batch_profile.profiled() ? "true" : "false");
+		write_batch_profile_stage(out, "bucket_lookup", status.last_batch_profile, MultiwaySearchProfileStage::RowLookup);
+		write_batch_profile_stage(out, "action_menu_generation", status.last_batch_profile, MultiwaySearchProfileStage::ActionMenuGeneration);
+		write_batch_profile_stage(out, "public_graph_admission", status.last_batch_profile, MultiwaySearchProfileStage::PublicGraphAdmission);
+		write_batch_profile_stage(out, "delta_merge", status.last_batch_profile, MultiwaySearchProfileStage::DeltaMerge);
+		out
 			<< ",\"estimated_working_set_peak_bytes\":" << status.memory_ledger.estimated_working_set_peak_bytes
 			<< ",\"estimated_private_peak_bytes\":" << status.memory_ledger.estimated_private_peak_bytes
 			<< ",\"working_set_bytes\":";
@@ -749,6 +787,7 @@ namespace
 		diagnostic.admission = status.coordinator_admission_nanoseconds;
 		diagnostic.merge = status.merge_nanoseconds;
 		diagnostic.elapsed = status.elapsed_wall_nanoseconds;
+		diagnostic.checkpoint_wall_nanoseconds = status.checkpoint_wall_nanoseconds;
 		diagnostic.publication_monitor_nanoseconds = 0U;
 		diagnostic.next_workflow_batch = texas::solver::multiway::multiway_memory_saturating_add(status.batches, 1U);
 		diagnostic.previous_monitor_nanoseconds = static_cast<std::uint64_t>(
@@ -1141,6 +1180,7 @@ namespace
 		config.max_decision_depth = workflow.max_decision_depth;
 		config.max_public_chance_depth = workflow.max_public_chance_depth;
 		config.deterministic_seed = workflow.deterministic_seed;
+		config.profile_search_stages = workflow.profile_search_stages;
 		config.limits.seed = workflow.deterministic_seed;
 		const auto workers = resource_preflight.workers;
 		config.requested_worker_count = workers.requested;
@@ -1163,16 +1203,7 @@ namespace
 			: MultiwaySolverLimits::StorageBackend::ExternalCompactInt32;
 		if (config.limits.storage_backend == MultiwaySolverLimits::StorageBackend::ExternalCompactInt32)
 		{
-			config.limits.external_storage.directory = workflow.storage_directory;
-			config.limits.external_storage.identity_directory = workflow.identity_storage_directory;
-			config.limits.external_storage.public_catalog_cache_bytes = workflow.public_catalog_cache_bytes;
-			config.limits.external_storage.row_page_cache_bytes = workflow.row_page_cache_bytes;
-			config.limits.external_storage.maximum_wal_bytes = workflow.maximum_wal_bytes;
-			config.limits.external_storage.segment_target_bytes = workflow.segment_target_bytes;
-			config.limits.external_storage.compaction_fan_in = workflow.compaction_fan_in;
-			config.limits.external_storage.compaction_scratch_bytes = workflow.compaction_scratch_bytes;
-			config.limits.external_storage.disk_reserve_bytes = workflow.disk_reserve_bytes;
-			config.limits.external_storage.synchronous_durability = workflow.synchronous_durability;
+			apply_multiway_workflow_external_storage_config(workflow, config.limits);
 			if (enforce_pb12_disk_amplification_bound)
 				config.limits.external_storage.disk_amplification_limit = 3U;
 		}
@@ -1396,17 +1427,23 @@ namespace
 			std::cerr << "external diagnostic journal: " << diagnostic_path.string() << '\n';
 			diagnostic.journal = diagnostic_journal.get();
 			diagnostic.session = &session;
+			diagnostic.profile_external_row_lookups = workflow.profile_external_row_lookups;
 			diagnostic.previous = session.external_storage_telemetry(false);
 			diagnostic.starting_batch = session.status().batches;
 			diagnostic.worker_active = session.status().worker_active_nanoseconds;
 			diagnostic.admission = session.status().coordinator_admission_nanoseconds;
 			diagnostic.merge = session.status().merge_nanoseconds;
 			diagnostic.elapsed = session.status().elapsed_wall_nanoseconds;
+			diagnostic.checkpoint_wall_nanoseconds = session.status().checkpoint_wall_nanoseconds;
 			diagnostic.next_workflow_batch = multiway_memory_saturating_add(session.status().batches, 1U);
 			session.set_external_publication_observer(record_component_publication, &diagnostic);
 			const auto started = std::chrono::steady_clock::now();
 			std::ostringstream out;
 			out << "{\"event\":\"start\",\"schema\":1,\"workflow_batch\":" << session.status().batches
+				<< ",\"profile_external_row_lookups\":"
+				<< (diagnostic.profile_external_row_lookups ? "true" : "false")
+				<< ",\"external_row_lookup_profile_scope\":\"rows record-store lookup inclusive of cache and run search, excluding mutex wait\""
+				<< ",\"external_row_lookup_profile_overhead\":\"one steady-clock interval per row-store lookup; diagnostic runs only\""
 				<< ",\"storage_generation\":" << diagnostic.previous.training_generation
 				<< ",\"store_committed_batch\":" << diagnostic.previous.committed_batch << '}';
 			diagnostic_journal->append(out.str());

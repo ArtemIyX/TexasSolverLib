@@ -126,6 +126,15 @@ def main() -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     tracy_manifest = manifest.get("tracy", {}) if isinstance(manifest.get("tracy", {}), dict) else {}
     tracy_enabled = bool(tracy_manifest.get("enabled"))
+    diagnostic_overrides = manifest.get("diagnostic_overrides", {})
+    if not isinstance(diagnostic_overrides, dict):
+        diagnostic_overrides = {}
+    lookup_profile_enabled = diagnostic_overrides.get("profile_external_row_lookups",
+                                                       manifest.get("profile_external_row_lookups"))
+    lookup_profile_scope = diagnostic_overrides.get("external_row_lookup_profile_scope",
+                                                    manifest.get("external_row_lookup_profile_scope"))
+    lookup_profile_overhead = diagnostic_overrides.get("external_row_lookup_profile_overhead",
+                                                       manifest.get("external_row_lookup_profile_overhead"))
     if tracy_enabled:
         errors.extend(str(error) for error in tracy_manifest.get("errors", []))
     monitor, monitor_errors = read_jsonl(root / "monitor.jsonl")
@@ -154,7 +163,13 @@ def main() -> int:
     complete = []
     previous_elapsed: float | None = None
     for row in batches:
-        scheduled = 1000
+        def batch_count(name: str) -> Any:
+            value = row.get(name)
+            return value if value is not None else row.get(f"last_batch_{name}")
+
+        scheduled_value = batch_count("scheduled_trajectories")
+        scheduled = scheduled_value if isinstance(scheduled_value, int) and scheduled_value >= 0 else 1000
+        profiled_lookups = bool(row.get("profile_external_row_lookups", lookup_profile_enabled or False))
         elapsed_ns = row.get("elapsed_since_previous_batch_ns")
         duration = float(elapsed_ns) / 1e9 if isinstance(elapsed_ns, (int, float)) else None
         if duration is None or duration <= 0:
@@ -162,14 +177,36 @@ def main() -> int:
             continue
         complete.append({"workflow_batch": row.get("workflow_batch"), "invocation_batch": row.get("invocation_batch"),
                          "storage_generation": row.get("storage_generation"), "store_committed_batch": row.get("store_committed_batch"),
-                         "scheduled_trajectories": scheduled, "attempted_trajectories": None,
-                         "accepted_trajectories": None, "discarded_trajectories": None,
+                         "scheduled_trajectories": scheduled,
+                         "attempted_trajectories": batch_count("attempted_trajectories"),
+                         "accepted_trajectories": batch_count("accepted_trajectories"),
+                         "discarded_trajectories": batch_count("discarded_trajectories"),
                          "duration_seconds": duration, "scheduled_per_second": scheduled / duration,
                          "worker_active_ns": row.get("worker_active_ns"), "admission_ns": row.get("admission_ns"),
                          "merge_ns": row.get("merge_ns"), "aggregate_commit_ns": row.get("aggregate_commit_ns"),
                          "catalog_read_ns": (row.get("catalog") or {}).get("read_ns"),
                          "rows_read_ns": (row.get("rows") or {}).get("read_ns"), "pages_read_ns": (row.get("pages") or {}).get("read_ns"),
-                         "checkpoint_ns": None, "phase_schema": "legacy journal; accepted/attempted/discarded counts unavailable"})
+                         "checkpoint_ns": None,
+                         "checkpoint_previous_batch_ns": row.get("checkpoint_previous_batch_ns",
+                                                                  row.get("checkpoint_ns")),
+                         "row_lookup_profile_enabled": profiled_lookups,
+                         "phase_schema": "batch-work-counts-v1" if all(isinstance(batch_count(key), int) for key in (
+                             "attempted_trajectories", "accepted_trajectories", "discarded_trajectories")) else
+                             "legacy journal; attempted/accepted/discarded counts unavailable"})
+        extra = complete[-1]
+        for key in ("batch_runner_ns", "stage_profile_enabled", "runner_prepare_ns",
+                    "runner_dispatch_wait_ns", "runner_collect_ns", "runner_validation_ns",
+                    "runner_admission_ns", "runner_merge_ns", "runner_finalize_ns"):
+            extra[key] = row.get(key)
+        for stage in ("bucket_lookup", "action_menu_generation", "public_graph_admission", "delta_merge"):
+            for suffix in ("inclusive_ns", "calls"):
+                key = f"{stage}_{suffix}"
+                extra[key] = row.get(key) if row.get("stage_profile_enabled") else None
+        for component in ("catalog", "rows", "pages"):
+            for key in ("lookups", "disk_reads", "cache_hits", "positive_cache_hits", "negative_cache_hits", "cache_misses", "run_checks", "compactions", "compaction_ns"):
+                extra[f"{component}_{key}"] = (row.get(component) or {}).get(key)
+            extra[f"{component}_lookup_ns"] = ((row.get(component) or {}).get("lookup_ns")
+                                                 if profiled_lookups and component == "rows" else None)
         previous_elapsed = duration
     end_record = next((r for r in reversed(monitor) if r.get("event") == "end"), {})
     deadline_hit = any(r.get("event") == "deadline_stop" for r in monitor) or "deadline" in str(end_record.get("reason", "")).lower()
@@ -181,9 +218,15 @@ def main() -> int:
     by_batch = {int(r["workflow_batch"]): r for r in complete if r.get("workflow_batch") is not None}
     for cp in checkpoints:
         batch = by_batch.get(int(cp.get("workflow_batch", -1)))
-        if batch is not None:
-            batch["checkpoint_ns"] = cp.get("checkpoint_ns")
-    batch_fields = ["workflow_batch", "invocation_batch", "storage_generation", "store_committed_batch", "scheduled_trajectories", "attempted_trajectories", "accepted_trajectories", "discarded_trajectories", "duration_seconds", "scheduled_per_second", "worker_active_ns", "admission_ns", "merge_ns", "aggregate_commit_ns", "catalog_read_ns", "rows_read_ns", "pages_read_ns", "checkpoint_ns", "phase_schema"]
+        if batch is not None and cp.get("checkpoint_ns") is not None:
+            batch["checkpoint_ns"] = cp["checkpoint_ns"]
+    batch_fields = ["workflow_batch", "invocation_batch", "storage_generation", "store_committed_batch", "scheduled_trajectories", "attempted_trajectories", "accepted_trajectories", "discarded_trajectories", "duration_seconds", "scheduled_per_second", "worker_active_ns", "admission_ns", "merge_ns", "aggregate_commit_ns", "catalog_read_ns", "rows_read_ns", "pages_read_ns", "checkpoint_ns", "checkpoint_previous_batch_ns", "phase_schema", "row_lookup_profile_enabled"]
+    batch_fields += ["batch_runner_ns", "stage_profile_enabled", "runner_prepare_ns", "runner_dispatch_wait_ns",
+                     "runner_collect_ns", "runner_validation_ns", "runner_admission_ns", "runner_merge_ns",
+                     "runner_finalize_ns"]
+    batch_fields += [f"{stage}_{suffix}" for stage in ("bucket_lookup", "action_menu_generation", "public_graph_admission", "delta_merge") for suffix in ("inclusive_ns", "calls")]
+    batch_fields += [f"{component}_{key}" for component in ("catalog", "rows", "pages") for key in ("lookups", "disk_reads", "cache_hits", "positive_cache_hits", "negative_cache_hits", "cache_misses", "run_checks", "compactions", "compaction_ns")]
+    batch_fields += [f"{component}_lookup_ns" for component in ("catalog", "rows", "pages")]
     write_csv(root / "batches.csv", complete, batch_fields)
     resource_fields = list(resources[0]) if resources else ["utc", "elapsed_seconds", "collector_cost_ms", "working_set_bytes", "peak_working_set_bytes", "private_commit_bytes", "available_physical_bytes", "user_cpu_seconds", "kernel_cpu_seconds", "read_operations", "write_operations", "other_operations", "read_bytes", "write_bytes", "other_bytes"]
     write_csv(root / "resources.csv", resources, resource_fields)
@@ -203,7 +246,7 @@ def main() -> int:
     ended = next((r for r in reversed(monitor) if r.get("event") == "end"), {})
     elapsed = float(ended["elapsed_seconds"]) if ended.get("elapsed_seconds") is not None else None
     accepted = None
-    scheduled = len(complete) * 1000
+    scheduled = sum(int(row["scheduled_trajectories"]) for row in complete)
     aggregate_rate = scheduled / elapsed if elapsed and elapsed > 0 else None
     user, kernel = numeric("user_cpu_seconds"), numeric("kernel_cpu_seconds")
     cpu_cores = None
@@ -220,7 +263,14 @@ def main() -> int:
     report_path = root / "report.json"
     report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {}
     tracy_zones, top_self_zones = tracy_zone_report(root, errors)
-    accepted_total = report.get("accepted_trajectories") if isinstance(report.get("accepted_trajectories"), int) else None
+    per_batch_accepted = [r.get("accepted_trajectories") for r in complete]
+    accepted_total = (sum(per_batch_accepted) if complete and all(isinstance(v, int) for v in per_batch_accepted)
+                      else report.get("accepted_trajectories") if isinstance(report.get("accepted_trajectories"), int) else None)
+    per_batch_discarded = [r.get("discarded_trajectories") for r in complete]
+    discarded_total = (sum(per_batch_discarded) if complete and all(isinstance(v, int) for v in per_batch_discarded)
+                       else report.get("discarded_trajectories") if isinstance(report.get("discarded_trajectories"), int) else None)
+    attempted_values = [r.get("attempted_trajectories") for r in complete]
+    attempted_total = sum(attempted_values) if complete and all(isinstance(v, int) for v in attempted_values) else None
     stop_reason = ended.get("stop_reason", ended.get("reason"))
     stop_class = ended.get("stop_class")
     if not stop_class:
@@ -229,14 +279,24 @@ def main() -> int:
     summary = {
         "run_id": manifest.get("run_id"), "stop_reason": stop_reason, "stop_class": stop_class,
         "exit_code": ended.get("exit_code"), "elapsed_seconds": elapsed, "startup_seconds": None,
-        "completed_batches": len(complete), "accepted_trajectories_completed": accepted_total, "scheduled_trajectories_completed": scheduled,
-        "discarded_trajectories": report.get("discarded_trajectories"),
+        "completed_batches": len(complete), "scheduled_trajectories_completed": scheduled,
+        "attempted_trajectories_completed": attempted_total,
+        "accepted_trajectories_completed": accepted_total,
+        "discarded_trajectories_completed": discarded_total,
         "aggregate_accepted_per_second_over_invocation_elapsed": accepted_rate,
         "aggregate_scheduled_per_second_over_invocation_elapsed": aggregate_rate,
         "checkpoint_inclusive_scheduled_per_second": checkpoint_inclusive_rate,
         "per_batch_scheduled_rate_statistics": quantiles([float(r["scheduled_per_second"]) for r in complete]),
         "phase_nanoseconds": {key: quantiles([float(r[key]) for r in complete if isinstance(r.get(key), (int, float))]) for key in ("worker_active_ns", "admission_ns", "merge_ns", "aggregate_commit_ns")},
+        "coordinator_phase_nanoseconds": {key: quantiles([float(r[key]) for r in complete if isinstance(r.get(key), (int, float))]) for key in (
+            "runner_prepare_ns", "runner_dispatch_wait_ns", "runner_collect_ns", "runner_validation_ns",
+            "runner_admission_ns", "runner_merge_ns", "runner_finalize_ns")},
         "checkpoint_write_nanoseconds": quantiles([float(r.get("checkpoint_ns")) for r in complete if isinstance(r.get("checkpoint_ns"), (int, float))]),
+        "previous_batch_checkpoint_nanoseconds": quantiles([float(r.get("checkpoint_previous_batch_ns")) for r in complete if isinstance(r.get("checkpoint_previous_batch_ns"), (int, float))]),
+        "final_report_checkpoint_wall_nanoseconds": report.get("checkpoint_wall_nanoseconds"),
+        "external_row_lookup_profile": {"enabled": lookup_profile_enabled,
+                                         "scope": lookup_profile_scope,
+                                         "overhead": lookup_profile_overhead},
         "checkpoint_cycle_duration_ms": quantiles([float(r.get("duration_ms")) for r in monitor if r.get("event") == "checkpoint_cycle" and isinstance(r.get("duration_ms"), (int, float))]),
         "disk_space_amplification": quantiles([float(r.get("amplification")) for r in disk_observations if isinstance(r.get("amplification"), (int, float))]),
         "cpu_core_equivalents_sampled_interval": cpu_cores,
@@ -250,6 +310,7 @@ def main() -> int:
         "process_io_semantics": "Process I/O counters; not physical device traffic.", "disk_amplification": None,
         "tracy": {"enabled": tracy_enabled, "trace_path": tracy_manifest.get("trace_path"),
                   "trace_bytes": tracy_manifest.get("trace_bytes"),
+                  "capture_ended_before_trainer": bool(tracy_manifest.get("capture_ended_before_trainer")),
                   "connection_gap_seconds": tracy_manifest.get("connection_gap_seconds"),
                   "zone_rows_in_handoff": len(tracy_zones), "top_self_time_zones": top_self_zones,
                   "errors": tracy_manifest.get("errors", []) if tracy_enabled else []},
@@ -259,13 +320,13 @@ def main() -> int:
     (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     limitations = ["This short diagnostic prefix is not a 50K trend or qualification.",
                    "Existing journal durations are elapsed since the prior batch callback and can include checkpoint/callback time.",
-                   "The existing binary does not report accepted/attempted/discarded counts per batch; totals come from report.json when available and otherwise remain unavailable.",
-                   "No explicit batch-start event, exclusive phase partition, external checkpoint subphases, or monotonic clock anchor is available.",
+                   "Legacy journals lack per-batch work counts. External row lookup timers are opt-in, inclusive under the row-store lock, and overlap read/index/data timers; do not add those durations as exclusive wall time.",
+                   "Worker, admission, merge, commit, compaction, checkpoint, and lookup timings have distinct scopes and may overlap; they do not form an exclusive wall-time partition.",
                    "Process I/O counters do not measure physical disk traffic; no disk rate or write amplification is inferred.",
                    "Small sample percentiles are descriptive only, not a reliable population P99."]
     lines = ["# F1 measurement summary", "", f"- Run: `{manifest.get('run_id', root.name)}`",
              f"- Stop: {summary['stop_class'] or 'unknown'}: {summary['stop_reason'] or 'no end record'}",
-             f"- Elapsed: {elapsed if elapsed is not None else 'unavailable'} s; completed batches: {len(complete)}; scheduled trajectories: {scheduled}; accepted: {accepted_total if accepted_total is not None else 'unavailable'}",
+             f"- Elapsed: {elapsed if elapsed is not None else 'unavailable'} s; completed batches: {len(complete)}; scheduled: {scheduled}; attempted: {attempted_total if attempted_total is not None else 'unavailable'}; accepted: {accepted_total if accepted_total is not None else 'unavailable'}; discarded: {discarded_total if discarded_total is not None else 'unavailable'}",
              f"- Accepted trajectories/s across invocation elapsed: {accepted_rate if accepted_rate is not None else 'unavailable'}",
              f"- Scheduled trajectories/s across invocation elapsed: {aggregate_rate if aggregate_rate is not None else 'unavailable'}",
              f"- Descriptive per-batch scheduled rate (n={len(complete)}): {summary['per_batch_scheduled_rate_statistics']}",
@@ -274,10 +335,22 @@ def main() -> int:
              f"- Sampled peak private commit: {summary['sampled_peak_private_commit_bytes']}; minimum available memory: {summary['minimum_available_physical_bytes']}",
              f"- P99 gate: {summary['p99_gate']}",
              ]
+    if isinstance(summary["final_report_checkpoint_wall_nanoseconds"], (int, float)):
+        lines.append(f"- Final report cumulative checkpoint API time: {summary['final_report_checkpoint_wall_nanoseconds']} ns.")
+    coordinator_means = [f"{name.removeprefix('runner_').removesuffix('_ns')}={stats['mean'] / 1e6:.3f} ms"
+                         for name, stats in summary["coordinator_phase_nanoseconds"].items()
+                         if isinstance(stats.get("mean"), (int, float))]
+    if coordinator_means:
+        lines.append("- Mean coordinator phases per completed batch: " + ", ".join(coordinator_means)
+                     + ". Dispatch/wait overlaps worker activity.")
+    if lookup_profile_enabled is not None:
+        lines += ["", "## External row lookup timing", "",
+                  f"- Enabled: {lookup_profile_enabled}; scope: {lookup_profile_scope or 'unavailable'}; overhead: {lookup_profile_overhead or 'unavailable'}.",
+                  "- Row-store lookup times are inclusive and overlap lower-level read/index timers; catalog and page lookup times are not measured by this option."]
     if tracy_enabled:
         gap = tracy_manifest.get("connection_gap_seconds")
         lines += ["", "## Tracy profile", "",
-                  f"- Capture: {'connected after ' + format(float(gap), '.3f') + ' seconds' if isinstance(gap, (int, float)) else 'connection timing unavailable'}; trace retained locally at `{tracy_manifest.get('trace_path', 'unavailable')}`.",
+                  f"- Capture: {'partial; collector ended before trainer' if tracy_manifest.get('capture_ended_before_trainer') else 'complete with trainer'}; {'connected after ' + format(float(gap), '.3f') + ' seconds' if isinstance(gap, (int, float)) else 'connection timing unavailable'}; trace retained locally at `{tracy_manifest.get('trace_path', 'unavailable')}`.",
                   f"- Tracy zones in the handoff: {len(tracy_zones)}; inclusive zone times overlap, so do not sum them."]
         if top_self_zones:
             lines.append("- Largest exclusive zones:")

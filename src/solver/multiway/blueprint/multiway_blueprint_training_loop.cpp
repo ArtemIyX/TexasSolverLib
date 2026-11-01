@@ -88,6 +88,10 @@ namespace texas::solver::multiway
 				trajectories_per_batch,
 				seed + status_.batches,
 				schedule_.strategy_weight(one_based_batch));
+			status_.last_batch_attempted_trajectories = batch_result.trajectories_attempted;
+			status_.last_batch_scheduled_trajectories = trajectories_per_batch;
+			status_.last_batch_accepted_trajectories = batch_result.trajectories_accepted;
+			status_.last_batch_discarded_trajectories = batch_result.trajectories_discarded;
 			if (!batch_result.clean)
 			{
 				status_.admission_diagnostics.accumulate(batch_result.admission_diagnostics);
@@ -206,6 +210,15 @@ namespace texas::solver::multiway
 			status_.coordinator_lock_wait_nanoseconds += batch_result.coordinator_lock_wait_nanoseconds;
 			status_.delta_sort_nanoseconds += batch_result.delta_sort_nanoseconds;
 			status_.merge_nanoseconds += batch_result.merge_nanoseconds;
+			status_.last_batch_elapsed_nanoseconds = batch_result.batch_elapsed_nanoseconds;
+			status_.last_batch_prepare_phase_nanoseconds = batch_result.prepare_phase_nanoseconds;
+			status_.last_batch_dispatch_wait_phase_nanoseconds = batch_result.dispatch_wait_phase_nanoseconds;
+			status_.last_batch_collect_phase_nanoseconds = batch_result.collect_phase_nanoseconds;
+			status_.last_batch_admission_phase_nanoseconds = batch_result.coordinator_admission_nanoseconds;
+			status_.last_batch_merge_phase_nanoseconds = batch_result.merge_nanoseconds;
+			status_.last_batch_finalize_phase_nanoseconds = batch_result.finalize_phase_nanoseconds;
+			status_.last_batch_validation_phase_nanoseconds = batch_result.validation_phase_nanoseconds;
+			status_.last_batch_profile = batch_result.profile;
 			if (status_.worker_trajectory_counts.size() != batch_result.worker_trajectory_counts.size())
 			{
 				status_.worker_trajectory_counts.assign(batch_result.worker_trajectory_counts.size(), 0U);

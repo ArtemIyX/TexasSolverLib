@@ -386,7 +386,9 @@ namespace texas::solver::multiway
 				config_.limits.continuation_delta_capacity(),
 				config_.limits.discovery_public_state_capacity(),
 				config_.limits.discovery_row_capacity() },
-			MultiwaySearchProfileMode::Disabled,
+			config_.profile_search_stages
+				? MultiwaySearchProfileMode::Checkpoints
+				: MultiwaySearchProfileMode::Disabled,
 			config_.pin_workers
 				? MultiwayWorkerPlacementConfig{ MultiwayWorkerPlacementPolicy::DiagnosticHardAffinity, 0U }
 				: config_.placement,

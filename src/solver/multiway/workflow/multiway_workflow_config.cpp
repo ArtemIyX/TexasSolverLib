@@ -1,4 +1,5 @@
 #include "solver/multiway/workflow/multiway_workflow_config.hpp"
+#include "solver/multiway/engine/multiway_solver.hpp"
 #include "multiway_workflow_config_detail.hpp"
 
 #include <algorithm>
@@ -9,6 +10,26 @@
 
 namespace texas::solver::multiway
 {
+	void apply_multiway_workflow_external_storage_config(
+		const MultiwayWorkflowConfig& workflow, MultiwaySolverLimits& solver_limits)
+	{
+		if (workflow.storage_backend != "ExternalCompactInt32")
+			throw std::invalid_argument("external storage settings require ExternalCompactInt32");
+		auto& external = solver_limits.external_storage;
+		external.directory = workflow.storage_directory;
+		external.identity_directory = workflow.identity_storage_directory;
+		external.public_catalog_cache_bytes = workflow.public_catalog_cache_bytes;
+		external.row_page_cache_bytes = workflow.row_page_cache_bytes;
+		external.negative_row_cache_enabled = workflow.negative_row_cache_enabled;
+		external.profile_external_row_lookups = workflow.profile_external_row_lookups;
+		external.maximum_wal_bytes = workflow.maximum_wal_bytes;
+		external.segment_target_bytes = workflow.segment_target_bytes;
+		external.compaction_fan_in = workflow.compaction_fan_in;
+		external.compaction_scratch_bytes = workflow.compaction_scratch_bytes;
+		external.disk_reserve_bytes = workflow.disk_reserve_bytes;
+		external.synchronous_durability = workflow.synchronous_durability;
+	}
+
 	namespace
 	{
 
@@ -184,15 +205,7 @@ namespace texas::solver::multiway
 			: MultiwaySolverLimits::StorageBackend::CompactInt32;
 		if (solver_limits.storage_backend == MultiwaySolverLimits::StorageBackend::ExternalCompactInt32)
 		{
-			solver_limits.external_storage.directory = config.storage_directory;
-			solver_limits.external_storage.public_catalog_cache_bytes = config.public_catalog_cache_bytes;
-			solver_limits.external_storage.row_page_cache_bytes = config.row_page_cache_bytes;
-			solver_limits.external_storage.maximum_wal_bytes = config.maximum_wal_bytes;
-			solver_limits.external_storage.segment_target_bytes = config.segment_target_bytes;
-			solver_limits.external_storage.compaction_fan_in = config.compaction_fan_in;
-			solver_limits.external_storage.compaction_scratch_bytes = config.compaction_scratch_bytes;
-			solver_limits.external_storage.disk_reserve_bytes = config.disk_reserve_bytes;
-			solver_limits.external_storage.synchronous_durability = config.synchronous_durability;
+			apply_multiway_workflow_external_storage_config(config, solver_limits);
 		}
 		MultiwayMemoryInputs memory_inputs;
 		memory_inputs.disk_output_bytes = config.disk_space_requirement_bytes;

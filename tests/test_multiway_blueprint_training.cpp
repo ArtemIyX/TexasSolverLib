@@ -730,6 +730,12 @@ TEST_CASE(multiway_streaming_checkpoint_matches_materialized_bytes_and_loader)
 	{
 		StreamingExportFixture fixture(backend);
 		fixture.trainer.run_batches(1U, 4U, 0x77U);
+		const auto& status = fixture.trainer.status();
+		EXPECT_EQ(status.last_batch_scheduled_trajectories, 4U);
+		EXPECT_EQ(status.last_batch_attempted_trajectories, 4U);
+		EXPECT_EQ(status.last_batch_accepted_trajectories
+			+ status.last_batch_discarded_trajectories, 4U);
+		EXPECT_EQ(status.last_batch_discarded_trajectories, 0U);
 		const auto checkpoint = fixture.trainer.checkpoint();
 		const auto base = std::filesystem::temp_directory_path() / ("texas_solver_streaming_checkpoint_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
 		const auto streamed_path = base.string() + ".streamed";

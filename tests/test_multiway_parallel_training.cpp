@@ -2,15 +2,19 @@
 #include "solver/multiway/abstraction/multiway_bucket_model.hpp"
 #include "solver/multiway/abstraction/multiway_public_builder.hpp"
 #include "solver/multiway/blueprint/multiway_blueprint_trainer.hpp"
+#include "solver/multiway/engine/multiway_external_storage.hpp"
 #include "solver/multiway/engine/multiway_traversal.hpp"
 #include "solver/multiway/engine/multiway_memory.hpp"
 #include "solver/multiway/engine/multiway_worker_topology.hpp"
+#include "solver/multiway/workflow/multiway_workflow_config.hpp"
 #include "test_harness.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -31,6 +35,54 @@ namespace
 		card(4, 3),
 		card(6, 0),
 	};
+
+	class TestDirectory
+	{
+	public:
+		TestDirectory()
+		{
+			static std::atomic<std::uint32_t> next{ 0U };
+			const auto root = std::filesystem::temp_directory_path();
+			for (;;)
+			{
+				const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+				path_ = root / ("texassolver_negative_row_cache_" + std::to_string(unique)
+					+ "_" + std::to_string(next.fetch_add(1U)));
+				std::error_code error;
+				if (std::filesystem::create_directory(path_, error))
+					break;
+				if (error)
+					throw std::runtime_error("test directory cannot be created");
+			}
+		}
+		~TestDirectory()
+		{
+			std::error_code ignored;
+			std::filesystem::remove_all(path_, ignored);
+		}
+		[[nodiscard]] std::filesystem::path child(const char* name) const { return path_ / name; }
+
+	private:
+		std::filesystem::path path_;
+	};
+
+	texas::solver::multiway::MultiwayWorkflowConfig workflow_config(
+		const std::filesystem::path& storage_directory, bool negative_cache_enabled)
+	{
+		using namespace texas::solver::multiway;
+		const auto text = std::string(
+			"schema_version=1\nprofile_kind=acceptance\nprofile_id=F1-DEV-12-v1\nplayers=6\n"
+			"initial_stack_chips=10000\nsmall_blind_chips=50\nbig_blind_chips=100\nante_chips=0\n"
+			"rake=0\npreflop_classes=169\nflop_buckets=12\nturn_buckets=12\nriver_buckets=12\n"
+			"storage_backend=ExternalCompactInt32\npublic_catalog_cache_bytes=65536\nrow_page_cache_bytes=4194304\n"
+			"maximum_wal_bytes=1048576\nsegment_target_bytes=1048576\ncompaction_fan_in=4\n"
+			"compaction_scratch_bytes=65536\ndisk_reserve_bytes=1048576\nsynchronous_durability=false\n"
+			"max_decision_depth=64\nmax_public_chance_depth=3\ndeterministic_seed=1\nreference_worker_count=1\n"
+			"target_trajectories=50000000\n")
+			+ "storage_directory=" + storage_directory.generic_string() + "\nnegative_row_cache_enabled="
+			+ (negative_cache_enabled ? "true\n" : "false\n");
+		return parse_multiway_workflow_config(text);
+	}
 
 	std::vector<std::uint32_t> one_bucket_assignments()
 	{
@@ -118,11 +170,12 @@ namespace
 			std::size_t explicit_regret_capacity = 0U,
 			std::size_t explicit_continuation_capacity = 0U,
 			std::size_t explicit_discovery_public_state_capacity = 0U,
-			std::size_t explicit_discovery_row_capacity = 0U)
+			std::size_t explicit_discovery_row_capacity = 0U,
+			texas::solver::multiway::MultiwayWorkflowConfig external_workflow = {})
 			: root(make_root(abstraction)), request(root, [] {
               texas::MultiwayCFRConfig cfr;
               cfr.player_count = 3U;
-			return cfr; }(), [workers, max_public_states, delta_capacity, explicit_regret_capacity, explicit_continuation_capacity, explicit_discovery_public_state_capacity, explicit_discovery_row_capacity] {
+			return cfr; }(), [workers, max_public_states, delta_capacity, explicit_regret_capacity, explicit_continuation_capacity, explicit_discovery_public_state_capacity, explicit_discovery_row_capacity, external_workflow] {
               texas::MultiwaySolverLimits limits;
               limits.worker_count = workers;
               limits.trajectories_per_batch = 32U;
@@ -140,7 +193,14 @@ namespace
               if (explicit_discovery_row_capacity != 0U)
                   limits.max_discovery_rows_per_worker = explicit_discovery_row_capacity;
               limits.max_batches = 1024U;
-              limits.storage_backend = texas::MultiwaySolverLimits::StorageBackend::CompactInt32;
+			  limits.storage_backend = external_workflow.storage_backend != "ExternalCompactInt32"
+				  ? texas::MultiwaySolverLimits::StorageBackend::CompactInt32
+				  : texas::MultiwaySolverLimits::StorageBackend::ExternalCompactInt32;
+			  if (limits.storage_backend == texas::MultiwaySolverLimits::StorageBackend::ExternalCompactInt32)
+			  {
+				  texas::solver::multiway::apply_multiway_workflow_external_storage_config(
+					  external_workflow, limits);
+			  }
               return limits; }()), coordinator(request), buckets({ texas::MultiwayBucketTable([] {
                   texas::MultiwayBlueprintConfig config;
               config.player_count = 3U;
@@ -240,6 +300,36 @@ TEST_CASE(multiway_training_batch_progress_reports_each_completed_batch)
 	EXPECT_EQ(first_progress.trajectories, second_progress.trajectories);
 	EXPECT_EQ(first.trainer.status().merged_stream_fingerprint,
 		second.trainer.status().merged_stream_fingerprint);
+}
+
+TEST_CASE(multiway_external_negative_row_cache_modes_preserve_solver_output)
+{
+	TestDirectory directories;
+	const auto enabled_config = workflow_config(directories.child("enabled"), true);
+	const auto disabled_config = workflow_config(directories.child("disabled"), false);
+	ParallelTrainingFixture enabled(1U, 256U, 2048U, false,
+		texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
+		false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U, enabled_config);
+	ParallelTrainingFixture disabled(1U, 256U, 2048U, false,
+		texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
+		false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U, disabled_config);
+	enabled.trainer.run_batches(3U, 32U, 0x77U);
+	disabled.trainer.run_batches(3U, 32U, 0x77U);
+
+	const auto enabled_policy = enabled.trainer.export_full_policy();
+	const auto disabled_policy = disabled.trainer.export_full_policy();
+	expect_same_policy_rows(enabled_policy, disabled_policy);
+	EXPECT_EQ(enabled.trainer.status().batches, disabled.trainer.status().batches);
+	EXPECT_EQ(enabled.trainer.status().trajectories, disabled.trainer.status().trajectories);
+	const texas::MultiwayInfosetId absent{ { 999999U }, 0 };
+	const auto enabled_hits = enabled.trainer.external_storage_telemetry(false).rows.negative_cache_hits;
+	EXPECT_TRUE(!enabled.coordinator.has_infoset_row(absent));
+	EXPECT_TRUE(!enabled.coordinator.has_infoset_row(absent));
+	EXPECT_TRUE(enabled.trainer.external_storage_telemetry(false).rows.negative_cache_hits > enabled_hits);
+	EXPECT_TRUE(!disabled.coordinator.has_infoset_row(absent));
+	EXPECT_TRUE(!disabled.coordinator.has_infoset_row(absent));
+	const auto disabled_rows = disabled.trainer.external_storage_telemetry(false).rows;
+	EXPECT_EQ(disabled_rows.negative_cache_hits, 0U);
 }
 
 TEST_CASE(multiway_memory_worker_attribution_scales_from_one_to_four_workers)
@@ -467,6 +557,11 @@ TEST_CASE(multiway_parallel_runner_small_batch_waits_only_for_active_workers)
 	EXPECT_EQ(result.trajectories_attempted, 1U);
 	EXPECT_EQ(result.worker_trajectory_counts.size(), 16U);
 	EXPECT_EQ(result.worker_trajectory_counts[0U], 1U);
+	const auto sequenced_phase_ns = result.prepare_phase_nanoseconds
+		+ result.dispatch_wait_phase_nanoseconds + result.collect_phase_nanoseconds
+		+ result.validation_phase_nanoseconds + result.coordinator_admission_nanoseconds
+		+ result.merge_nanoseconds + result.finalize_phase_nanoseconds;
+	EXPECT_TRUE(sequenced_phase_ns <= result.batch_elapsed_nanoseconds);
 }
 
 TEST_CASE(multiway_dynamic_scheduler_exercises_skewed_chunk_assignment)
@@ -514,7 +609,7 @@ TEST_CASE(multiway_parallel_runner_reports_affinity_fallback_and_resolved_proces
 TEST_CASE(multiway_parallel_runner_profiles_traversal_hot_stages)
 {
 	ParallelTrainingFixture fixture(
-		1U, 256U, 2048U, false, texas::MultiwaySchedulerMode::Fixed,
+		1U, 256U, 2048U, true, texas::MultiwaySchedulerMode::Fixed,
 		texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE, false,
 		texas::MultiwaySearchProfileMode::Checkpoints);
 	const auto result = fixture.runner.run(0U, 8U, 0x77U);
@@ -525,6 +620,42 @@ TEST_CASE(multiway_parallel_runner_profiles_traversal_hot_stages)
 	EXPECT_TRUE(profile.checkpoint(texas::MultiwaySearchProfileStage::ActionMenuGeneration).calls > 0U);
 	EXPECT_TRUE(profile.checkpoint(texas::MultiwaySearchProfileStage::RowLookup).calls > 0U);
 	EXPECT_TRUE(profile.checkpoint(texas::MultiwaySearchProfileStage::ContinuationLeaf).calls > 0U);
+}
+
+TEST_CASE(multiway_parallel_profile_collection_preserves_solver_state)
+{
+	ParallelTrainingFixture unprofiled(1U);
+	ParallelTrainingFixture profiled(
+		1U, 256U, 2048U, false, texas::MultiwaySchedulerMode::Fixed,
+		texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE, false,
+		texas::MultiwaySearchProfileMode::Checkpoints);
+	unprofiled.trainer.run_batches(2U, 32U, 0x77U);
+	profiled.trainer.run_batches(2U, 32U, 0x77U);
+
+	expect_same_storage(
+		unprofiled.trainer.checkpoint().coordinator,
+		profiled.trainer.checkpoint().coordinator);
+}
+
+TEST_CASE(multiway_training_status_exposes_latest_batch_measurements)
+{
+	ParallelTrainingFixture fixture(
+		1U, 256U, 2048U, true, texas::MultiwaySchedulerMode::Fixed,
+		texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE, false,
+		texas::MultiwaySearchProfileMode::Checkpoints);
+	fixture.trainer.run_batches(1U, 8U, 0x77U);
+	const auto& status = fixture.trainer.status();
+
+	EXPECT_TRUE(status.last_batch_elapsed_nanoseconds > 0U);
+	EXPECT_TRUE(status.last_batch_profile.profiled());
+	EXPECT_TRUE(status.last_batch_profile.checkpoint(
+		texas::MultiwaySearchProfileStage::RowLookup).calls > 0U);
+	EXPECT_TRUE(status.last_batch_profile.checkpoint(
+		texas::MultiwaySearchProfileStage::ActionMenuGeneration).calls > 0U);
+	EXPECT_TRUE(status.last_batch_profile.checkpoint(
+		texas::MultiwaySearchProfileStage::PublicGraphAdmission).calls > 0U);
+	EXPECT_TRUE(status.last_batch_profile.checkpoint(
+		texas::MultiwaySearchProfileStage::DeltaMerge).calls > 0U);
 }
 
 TEST_CASE(multiway_blueprint_training_telemetry_retention_is_bounded)

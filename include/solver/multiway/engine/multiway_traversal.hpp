@@ -300,6 +300,14 @@ namespace texas::solver::multiway
 		std::uint64_t generated_update_count = 0;
 		std::uint64_t generated_discovery_public_state_count = 0;
 		std::uint64_t generated_discovery_row_count = 0;
+		// Wall elapsed for this runner call. Profile stage totals are inclusive and may overlap.
+		std::uint64_t batch_elapsed_nanoseconds = 0U;
+		// Disjoint coordinator wall phases; dispatch_wait overlaps worker-active totals.
+		std::uint64_t prepare_phase_nanoseconds = 0U;
+		std::uint64_t dispatch_wait_phase_nanoseconds = 0U;
+		std::uint64_t collect_phase_nanoseconds = 0U;
+		std::uint64_t validation_phase_nanoseconds = 0U;
+		std::uint64_t finalize_phase_nanoseconds = 0U;
 		std::uint64_t coordinator_admission_nanoseconds = 0;
 		std::uint64_t coordinator_allocation_count = 0;
 		std::uint64_t coordinator_allocated_bytes = 0;

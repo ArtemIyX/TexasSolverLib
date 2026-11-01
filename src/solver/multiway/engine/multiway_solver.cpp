@@ -619,6 +619,8 @@ namespace texas::solver::multiway
 				external.public_catalog_cache_bytes);
 			auto row_config = external_component_config(external, "rows",
 				row_index_cache_bytes);
+			row_config.cache_negative_lookups = external.negative_row_cache_enabled;
+			row_config.profile_row_lookups = external.profile_external_row_lookups;
 			auto page_config = external_component_config(external, "pages",
 				external.row_page_cache_bytes - row_index_cache_bytes);
 			const auto ancestry_depth = std::min<std::size_t>(

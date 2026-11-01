@@ -15,6 +15,7 @@
 
 namespace texas::solver::multiway
 {
+	struct MultiwaySolverLimits;
 
 	// Configuration ceiling; runtime memory and working-set gates remain authoritative.
 	inline constexpr std::uint64_t MULTIWAY_WORKFLOW_MAX_PUBLIC_STATES = 34'000'000U;
@@ -67,12 +68,17 @@ namespace texas::solver::multiway
 		std::filesystem::path identity_storage_directory;
 		std::uint64_t public_catalog_cache_bytes = 0U;
 		std::uint64_t row_page_cache_bytes = 0U;
+		bool negative_row_cache_enabled = true;
 		std::uint64_t maximum_wal_bytes = 0U;
 		std::uint64_t segment_target_bytes = 0U;
 		std::uint32_t compaction_fan_in = 0U;
 		std::uint64_t compaction_scratch_bytes = 0U;
 		std::uint64_t disk_reserve_bytes = 0U;
 		bool synchronous_durability = true;
+		// Enables per-stage search timing checkpoints, which add clock reads in traversal.
+		bool profile_search_stages = false;
+		// Adds one clock interval per external record-store lookup.
+		bool profile_external_row_lookups = false;
 		std::uint32_t max_decision_depth = 0U;
 		std::uint32_t max_public_chance_depth = 0U;
 		std::uint64_t deterministic_seed = 0U;
@@ -162,6 +168,9 @@ namespace texas::solver::multiway
 		std::uint32_t worker_override,
 		std::uint64_t batches,
 		const MultiwayWorkflowResourceLimits& resource_limits = {});
+	/** Copies external storage settings from a validated workflow to solver limits. */
+	void apply_multiway_workflow_external_storage_config(
+		const MultiwayWorkflowConfig& workflow, MultiwaySolverLimits& solver_limits);
 
 	/** Parses configuration text and validates the resulting fields. */
 	[[nodiscard]] MultiwayWorkflowConfig parse_multiway_workflow_config(const std::string& text);

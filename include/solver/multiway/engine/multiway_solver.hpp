@@ -444,6 +444,8 @@ namespace texas::solver::multiway
 			std::uint64_t disk_reserve_bytes = 0U;
 			bool synchronous_durability = true;
 			std::uint32_t disk_amplification_limit = 0U;
+			bool negative_row_cache_enabled = true;
+			bool profile_external_row_lookups = false;
 		};
 		std::uint64_t seed = 1;
 		std::uint32_t worker_count = 1;

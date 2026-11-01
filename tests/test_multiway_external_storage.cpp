@@ -178,6 +178,46 @@ TEST_CASE(multiway_external_publication_observer_reports_exact_run_size)
 	EXPECT_EQ(stats.run_count, 1U);
 }
 
+TEST_CASE(multiway_external_record_store_lookup_timing_is_opt_in_and_counts_cache_outcomes)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory profiled_directory;
+	TestDirectory default_directory;
+	auto profiled_config = config(profiled_directory.path());
+	profiled_config.profile_row_lookups = true;
+	MultiwayExternalRecordStore profiled_store(profiled_config, 4U);
+	MultiwayExternalRecordStore default_store(config(default_directory.path()), 4U);
+	const auto batch = records(10U);
+	profiled_store.append_batch(1U, 123U, batch);
+	default_store.append_batch(1U, 123U, batch);
+	const std::array<std::uint64_t, 6U> queries = { 10U, 10U, 11U, 11U, 12U, 13U };
+	for (const auto key : queries)
+	{
+		std::vector<std::uint8_t> profiled_payload;
+		std::vector<std::uint8_t> default_payload;
+		const auto profiled_found = profiled_store.lookup(key, profiled_payload);
+		const auto default_found = default_store.lookup(key, default_payload);
+		EXPECT_EQ(profiled_found, default_found);
+		EXPECT_EQ(profiled_payload.size(), default_payload.size());
+		for (std::size_t index = 0U; index < profiled_payload.size(); ++index)
+			EXPECT_EQ(profiled_payload[index], default_payload[index]);
+	}
+	const auto profiled_stats = profiled_store.stats();
+	const auto default_stats = default_store.stats();
+	EXPECT_EQ(profiled_stats.lookups, 6U);
+	EXPECT_EQ(profiled_stats.cache_hits, 2U);
+	EXPECT_EQ(profiled_stats.positive_cache_hits, 1U);
+	EXPECT_EQ(profiled_stats.negative_cache_hits, 1U);
+	EXPECT_EQ(profiled_stats.cache_misses, 4U);
+	EXPECT_EQ(profiled_stats.run_checks, default_stats.run_checks);
+	EXPECT_EQ(profiled_stats.lookups, default_stats.lookups);
+	EXPECT_EQ(profiled_stats.cache_hits, default_stats.cache_hits);
+	EXPECT_EQ(profiled_stats.positive_cache_hits, default_stats.positive_cache_hits);
+	EXPECT_EQ(profiled_stats.negative_cache_hits, default_stats.negative_cache_hits);
+	EXPECT_EQ(profiled_stats.cache_misses, default_stats.cache_misses);
+	EXPECT_EQ(default_stats.lookup_nanoseconds, 0U);
+}
+
 TEST_CASE(multiway_external_record_store_round_trips_and_recovers_batches)
 {
 	using namespace texas::solver::multiway;
@@ -195,6 +235,7 @@ TEST_CASE(multiway_external_record_store_round_trips_and_recovers_batches)
 		EXPECT_TRUE(!store.lookup(21U, payload));
 		const auto stats = store.stats();
 		EXPECT_TRUE(stats.cache_hits >= 1U);
+		EXPECT_TRUE(stats.positive_cache_hits >= 1U);
 		EXPECT_TRUE(stats.cache_misses >= 2U);
 		EXPECT_TRUE(stats.disk_reads >= 2U);
 		EXPECT_TRUE(stats.run_checks >= 2U);
@@ -249,6 +290,99 @@ TEST_CASE(multiway_external_profiled_record_lookup_preserves_newest_generation_a
 	EXPECT_EQ(payload[1], 10U);
 	EXPECT_EQ(reopened_profile.index_opens, 1U);
 	EXPECT_EQ(reopened_profile.run_range_skips, 2U);
+}
+
+TEST_CASE(multiway_external_negative_lookup_cache_is_shared_and_invalidated_on_publish)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	MultiwayExternalRecordStore store(config(directory.path()), 4U);
+	store.append_batch(1U, 0x111U, {
+		{ 10U, { 10U, 0xa5U, 0x5aU, 0xffU } },
+		{ 14U, { 14U, 0xa5U, 0x5aU, 0xffU } },
+	});
+	MultiwayExternalRecordLookupProfile profile;
+	std::vector<std::uint8_t> payload;
+	EXPECT_TRUE(!store.lookup_profiled(11U, payload, profile));
+	const auto disk_reads_after_profiled_miss = store.stats().disk_reads;
+	const auto negative_cache_hits_before_lookup = store.stats().negative_cache_hits;
+	const auto cache_hits_before_lookup = store.stats().cache_hits;
+	EXPECT_TRUE(!store.lookup(11U, payload));
+	EXPECT_EQ(store.stats().disk_reads, disk_reads_after_profiled_miss);
+	EXPECT_EQ(store.stats().cache_hits, cache_hits_before_lookup + 1U);
+	EXPECT_EQ(store.stats().negative_cache_hits, negative_cache_hits_before_lookup + 1U);
+
+	OrderedRecordCapture cached_matching;
+	const auto cache_hits_before_matching = store.stats().cache_hits;
+	EXPECT_TRUE(store.visit_matching_records({ 11U }, capture_ordered_record, &cached_matching));
+	EXPECT_TRUE(cached_matching.keys.empty());
+	EXPECT_EQ(store.stats().cache_hits, cache_hits_before_matching + 1U);
+
+	OrderedRecordCapture matching;
+	EXPECT_TRUE(store.visit_matching_records({ 12U }, capture_ordered_record, &matching));
+	EXPECT_TRUE(matching.keys.empty());
+	const auto disk_reads_after_matching_miss = store.stats().disk_reads;
+	const auto cache_hits_before_profiled_lookup = store.stats().cache_hits;
+	EXPECT_TRUE(!store.lookup_profiled(12U, payload, profile));
+	EXPECT_EQ(store.stats().disk_reads, disk_reads_after_matching_miss);
+	EXPECT_EQ(store.stats().cache_hits, cache_hits_before_profiled_lookup + 1U);
+
+	store.append_batch(2U, 0x222U, { { 11U, { 11U, 0xa5U, 0x5aU, 0xffU } } });
+	EXPECT_TRUE(store.lookup(11U, payload));
+	EXPECT_EQ(payload[0], 11U);
+}
+
+TEST_CASE(multiway_external_negative_lookup_cache_handles_slot_collisions)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto settings = config(directory.path());
+	settings.cache_bytes = 64U;
+	MultiwayExternalRecordStore store(settings, 4U);
+	EXPECT_EQ(store.cache_capacity_records(), 1U);
+	store.append_batch(1U, 0x111U, records(10U));
+	std::vector<std::uint8_t> payload;
+	EXPECT_TRUE(!store.lookup(11U, payload));
+	EXPECT_TRUE(store.lookup(10U, payload));
+	const auto disk_reads_after_collision = store.stats().disk_reads;
+	EXPECT_TRUE(!store.lookup(11U, payload));
+	EXPECT_TRUE(store.stats().disk_reads > disk_reads_after_collision);
+	const auto disk_reads_after_negative_hit = store.stats().disk_reads;
+	MultiwayExternalRecordLookupProfile profile;
+	EXPECT_TRUE(!store.lookup_profiled(11U, payload, profile));
+	EXPECT_EQ(store.stats().disk_reads, disk_reads_after_negative_hit);
+}
+
+TEST_CASE(multiway_external_negative_lookup_cache_can_be_disabled_without_changing_results)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto settings = config(directory.path());
+	settings.cache_negative_lookups = false;
+	MultiwayExternalRecordStore store(settings, 4U);
+	store.append_batch(1U, 0x111U, {
+		{ 10U, { 10U, 0xa5U, 0x5aU, 0xffU } },
+		{ 14U, { 14U, 0xa5U, 0x5aU, 0xffU } },
+	});
+	std::vector<std::uint8_t> payload;
+	EXPECT_TRUE(!store.lookup(11U, payload));
+	const auto reads_after_first_miss = store.stats().disk_reads;
+	EXPECT_TRUE(!store.lookup(11U, payload));
+	EXPECT_TRUE(store.stats().disk_reads > reads_after_first_miss);
+	EXPECT_EQ(store.stats().negative_cache_hits, 0U);
+
+	MultiwayExternalRecordLookupProfile profile;
+	EXPECT_TRUE(!store.lookup_profiled(12U, payload, profile));
+	const auto cache_misses_after_profiled_lookup = store.stats().cache_misses;
+	OrderedRecordCapture matching;
+	EXPECT_TRUE(store.visit_matching_records({ 12U }, capture_ordered_record, &matching));
+	EXPECT_TRUE(matching.keys.empty());
+	EXPECT_EQ(store.stats().cache_misses, cache_misses_after_profiled_lookup + 1U);
+	EXPECT_EQ(store.stats().negative_cache_hits, 0U);
+
+	store.append_batch(2U, 0x222U, { { 11U, { 11U, 0xa5U, 0x5aU, 0xffU } } });
+	EXPECT_TRUE(store.lookup(11U, payload));
+	EXPECT_EQ(payload[0], 11U);
 }
 
 TEST_CASE(multiway_external_profiled_record_lookup_rejects_truncated_newest_run)

@@ -1,5 +1,185 @@
 # Pluribus Roadmap Progress Log
 
+## F1 checkpoint-cycle diagnostics
+
+**Status:** Implemented; static review only
+**Completed:** 2026-11-01
+
+- Added batch work counts, coordinator phase timings, and opt-in row-presence lookup timing with provenance. Extended the journal, analyzer, measurement guide, and focused tests. Existing hard gates remain in place.
+- The saved first-12-batch comparisons do not establish the cause of increasing checkpoint cycles. Worker, admission, merge, row-read, and catalog-compaction timings all increased, but their scopes overlap.
+
+### Files
+
+- `examples/multiway_workflow_main.cpp`
+- `include/solver/multiway/blueprint/multiway_blueprint_trainer.hpp`
+- `include/solver/multiway/engine/multiway_external_storage.hpp`
+- `include/solver/multiway/engine/multiway_solver.hpp`
+- `include/solver/multiway/engine/multiway_traversal.hpp`
+- `include/solver/multiway/workflow/multiway_workflow_config.hpp`
+- `src/solver/multiway/blueprint/multiway_blueprint_training_loop.cpp`
+- `src/solver/multiway/engine/multiway_batch_runner.cpp`
+- `src/solver/multiway/engine/multiway_external_record_store.cpp`
+- `src/solver/multiway/engine/multiway_external_storage_detail.hpp`
+- `src/solver/multiway/engine/multiway_solver.cpp`
+- `src/solver/multiway/workflow/multiway_workflow_config.cpp`
+- `src/solver/multiway/workflow/multiway_workflow_config_io.cpp`
+- `scripts/python/analyze_f1_measurements.py`
+- `scripts/python/run_f1_measurement.py`
+- `scripts/python/test_analyze_f1_measurements.py`
+- `scripts/python/test_run_f1_measurement.py`
+- `tests/test_multiway_blueprint_training.cpp`
+- `tests/test_multiway_external_storage.cpp`
+- `tests/test_multiway_parallel_training.cpp`
+- `tests/test_multiway_workflow_config.cpp`
+- `docs/f1_fast_measurement.md`
+
+### Validation and limitations
+
+- Independent static review found issues that were corrected. Git diff whitespace inspection passed with line-ending warnings.
+- Builds, tests, and measurements were not run at the user's request. Diagnostic lookup timing adds per-lookup clock overhead and overlaps existing read timings. Fresh bounded measurements are needed before proposing a performance fix.
+
+## F1 negative row-cache comparison
+
+**Status:** Measurements collected; test rerun status unknown
+**Date:** 2026-11-01
+
+- Added a default-enabled row negative-cache switch, preserving other caches and checkpoint identity. The measurement runner records the selected mode in the generated configuration and manifest.
+- Added deterministic cache and solver comparison coverage and documented two sequential ABBA blocks with the existing hard gates.
+- Added a Python wrapper for the two ABBA blocks that prints failures and stops on a failed invocation.
+
+### Files
+
+- `examples/multiway_workflow_main.cpp`
+- `include/solver/multiway/engine/multiway_external_storage.hpp`
+- `include/solver/multiway/engine/multiway_solver.hpp`
+- `include/solver/multiway/workflow/multiway_workflow_config.hpp`
+- `src/solver/multiway/engine/multiway_external_record_store.cpp`
+- `src/solver/multiway/engine/multiway_solver.cpp`
+- `src/solver/multiway/workflow/multiway_workflow_config.cpp`
+- `src/solver/multiway/workflow/multiway_workflow_config_io.cpp`
+- `tests/test_multiway_external_storage.cpp`
+- `tests/test_multiway_parallel_training.cpp`
+- `tests/test_multiway_workflow_config.cpp`
+- `scripts/python/run_f1_measurement.py`
+- `scripts/python/run_f1_cache_comparison.py`
+- `docs/f1_fast_measurement.md`
+
+### Validation and limitations
+
+- `git diff --check --ignore-submodules=all` found no whitespace errors.
+- The user reported a build failure from a missing telemetry include, and later CTest failures from assuming the small fixture generated negative hits and a stale workflow boundary source check. Fixes were added; subsequent focused test results were not supplied.
+- The user ran two non-Tracy ABBA blocks in `tmp/f1_measurement_cache_{A1,B1,B2,A2,A3,B3,B4,A4}`. All runs hit the P99 hard gate; six completed 15 batches and B1 and A4 completed 12. The common 12-batch prefix had mean journal batch durations of 68.96 s with caching off and 69.62 s on, with overlapping run-to-run variation; no speed improvement is established.
+- Each 12-batch prefix recorded 1,107,734 row misses and 2,756,437 run checks with caching off, versus 629,208 misses, 1,493,887 run checks, and 497,665 negative hits with caching on. The runs share the same executable and input hashes; phase times overlap and accepted work counts were unavailable.
+
+## F1 measurement instrumentation
+
+**Status:** Implemented; static review only
+**Completed:** 2026-11-01
+
+- Record batch-runner elapsed time and positive/negative external cache hits. Expose existing inclusive search stages through opt-in profiling and the F1 batch journal and CSV.
+- Document alternating non-Tracy comparisons and the additional overhead and overlapping scopes of diagnostic stage timers.
+- The comparison configure command enables research examples, which contain the trainer target.
+
+### Files
+
+- `examples/multiway_workflow_main.cpp`
+- `include/solver/multiway/blueprint/multiway_blueprint_trainer.hpp`
+- `include/solver/multiway/engine/multiway_external_storage.hpp`
+- `include/solver/multiway/engine/multiway_traversal.hpp`
+- `include/solver/multiway/workflow/multiway_workflow_config.hpp`
+- `src/solver/multiway/blueprint/multiway_blueprint_trainer.cpp`
+- `src/solver/multiway/blueprint/multiway_blueprint_training_loop.cpp`
+- `src/solver/multiway/engine/multiway_batch_runner.cpp`
+- `src/solver/multiway/engine/multiway_external_record_store.cpp`
+- `src/solver/multiway/engine/multiway_external_storage_detail.hpp`
+- `src/solver/multiway/workflow/multiway_workflow_config_io.cpp`
+- `scripts/python/analyze_f1_measurements.py`
+- `scripts/python/run_f1_measurement.py`
+- `scripts/python/test_analyze_f1_measurements.py`
+- `tests/test_multiway_external_storage.cpp`
+- `tests/test_multiway_parallel_training.cpp`
+- `tests/test_multiway_workflow_config.cpp`
+- `docs/f1_fast_measurement.md`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Independent static review; `git diff --check` passed. Builds, tests and measurements were not run at the user's request.
+
+### Limitations
+
+- No complete exclusive wall-time partition, direct row-presence lookup timer, or detailed checkpoint publication subphases. No performance improvement is established.
+
+## F1 traversal and external lookup improvements
+
+**Status:** Implemented; static review only
+**Completed:** 2026-11-01
+
+- Reuse the action-menu vector during normalization, avoiding a temporary vector while retaining canonicalization.
+- Cache absent external records in the existing bounded cache; publication invalidates entries for affected keys. Added regressions for cross-path misses, publication and collisions.
+
+### Files
+
+- `src/solver/multiway/abstraction/multiway_action_abstraction.cpp`
+- `include/solver/multiway/engine/multiway_external_storage.hpp`
+- `src/solver/multiway/engine/multiway_external_record_store.cpp`
+- `tests/test_multiway_external_storage.cpp`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Static review; `git diff --check` passed. Builds and tests were not run because they were not explicitly authorized.
+
+### Limitations
+
+- Correctness and performance remain to be validated at runtime; no speedup is claimed.
+
+## F1 Tracy capture argument consistency
+
+**Status:** Implemented; static review only
+**Completed:** 2026-11-01
+
+- Launch Tracy using the arguments recorded in the measurement manifest. The previous launch used a 1% memory limit while reporting 6%.
+- Reviewed the stopped run's checkpoint cycles: the existing two-cycle gate triggered on the recorded samples; it is not a reliable population P99 estimate.
+
+### Files
+
+- `scripts/python/run_f1_measurement.py`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Inspected the runner and supplied measurement artifacts. No builds, tests, or solver jobs were run.
+
+### Limitations
+
+- The corrected capture limit has not been runtime validated. The cause of the previous early collector exit remains unconfirmed.
+
+## F1 measurement Tracy collector exit handling
+
+**Status:** Implemented; static review only
+**Completed:** 2026-11-01
+
+- The supplied run shows Tracy capture exited successfully at 117 seconds while the trainer was publishing batch 15. The runner then terminated the trainer and overwrote the collector stop reason with the trainer's resulting exit code 1. Its 1% Tracy memory cap likely triggered the orderly capture shutdown.
+- Raised the bounded capture memory allowance to 6% and made early collector exit or connection timeout nonfatal to trainer measurement. Partial traces are labeled in the summary.
+- Replaced the final Python traceback with the original stop reason, a bounded trainer output tail when present, and paths to stdout, stderr, diagnostics, and monitor evidence.
+
+### Files
+
+- `scripts/python/run_f1_measurement.py`
+- `scripts/python/analyze_f1_measurements.py`
+- `docs/f1_fast_measurement.md`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Inspected the supplied run's manifest, monitor, trainer journal, and Tracy capture output; confirmed the 1% memory cap and that the runner stopped the trainer when capture exited.
+- `git diff --check` passed. No scripts, builds, tests, or solver jobs were run.
+
+### Limitations
+
+- The revised collector handling and 6% capture limit have not been runtime validated.
+
 ## F1 Tracy connection marker buffering
 
 **Status:** Fixed; static review only

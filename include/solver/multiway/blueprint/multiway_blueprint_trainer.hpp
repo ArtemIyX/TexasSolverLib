@@ -83,6 +83,10 @@ namespace texas::solver::multiway
 	{
 		std::uint64_t batches = 0;
 		std::uint64_t trajectories = 0;
+		std::uint64_t last_batch_scheduled_trajectories = 0U;
+		std::uint64_t last_batch_attempted_trajectories = 0U;
+		std::uint64_t last_batch_accepted_trajectories = 0U;
+		std::uint64_t last_batch_discarded_trajectories = 0U;
 		std::uint64_t discarded_trajectories = 0;
 		std::uint64_t merged_stream_fingerprint = 0;
 		std::uint64_t pruned_negative_regrets = 0;
@@ -153,6 +157,16 @@ namespace texas::solver::multiway
 		std::uint64_t coordinator_lock_wait_nanoseconds = 0;
 		std::uint64_t delta_sort_nanoseconds = 0;
 		std::uint64_t merge_nanoseconds = 0;
+		// Latest completed runner batch; profile stage totals are inclusive and can overlap.
+		std::uint64_t last_batch_elapsed_nanoseconds = 0U;
+		std::uint64_t last_batch_prepare_phase_nanoseconds = 0U;
+		std::uint64_t last_batch_dispatch_wait_phase_nanoseconds = 0U;
+		std::uint64_t last_batch_collect_phase_nanoseconds = 0U;
+		std::uint64_t last_batch_admission_phase_nanoseconds = 0U;
+		std::uint64_t last_batch_merge_phase_nanoseconds = 0U;
+		std::uint64_t last_batch_finalize_phase_nanoseconds = 0U;
+		std::uint64_t last_batch_validation_phase_nanoseconds = 0U;
+		MultiwaySearchProfileSnapshot last_batch_profile{};
 		std::uint64_t minimum_worker_trajectories = 0;
 		std::uint64_t maximum_worker_trajectories = 0;
 		std::uint32_t requested_worker_count = 0;
@@ -314,6 +328,7 @@ namespace texas::solver::multiway
 		MultiwayMemorySubsystemSnapshotCollection memory_subsystem_snapshots{};
 		MultiwayWorkingSetMonitor working_set_monitor{};
 		bool immutable_batch_epochs = true;
+		bool profile_search_stages = false;
 
 		/** Validates the configuration and compatibility of its component settings. */
 		void validate() const;

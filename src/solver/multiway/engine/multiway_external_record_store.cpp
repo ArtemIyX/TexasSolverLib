@@ -422,6 +422,7 @@ namespace texas::solver::multiway
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (failed_)
 			throw std::runtime_error("external storage is unavailable after a failed batch");
+		OptionalExternalTimer lookup_timer(config_.profile_row_lookups ? &stats_.lookup_nanoseconds : nullptr);
 		return lookup_unlocked(key, payload, payload_size);
 	}
 
@@ -432,11 +433,18 @@ namespace texas::solver::multiway
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (failed_)
 			throw std::runtime_error("external storage is unavailable after a failed batch");
+		OptionalExternalTimer lookup_timer(config_.profile_row_lookups ? &stats_.lookup_nanoseconds : nullptr);
 		++stats_.lookups;
 		auto& cached = cache_[external_cache_slot(key, cache_.size())];
 		if (cached.valid && cached.key == key)
 		{
 			++stats_.cache_hits;
+			if (cached.found)
+				++stats_.positive_cache_hits;
+			else
+				++stats_.negative_cache_hits;
+			if (!cached.found)
+				return false;
 			std::copy_n(cached.payload.data(), payload_bytes_, payload.data());
 			return true;
 		}
@@ -444,6 +452,15 @@ namespace texas::solver::multiway
 		if (export_filter_ && !export_filter_maybe_contains(export_filter_.get(), key))
 		{
 			++profile.membership_misses;
+			if (config_.cache_negative_lookups)
+			{
+				auto& entry = cache_[external_cache_slot(key, cache_.size())];
+				if (entry.valid)
+					++stats_.cache_evictions;
+				entry.key = key;
+				entry.valid = true;
+				entry.found = false;
+			}
 			return false;
 		}
 		const auto started = std::chrono::steady_clock::now();
@@ -463,6 +480,7 @@ namespace texas::solver::multiway
 				++stats_.cache_evictions;
 			entry.key = key;
 			entry.valid = true;
+			entry.found = true;
 			std::copy_n(payload.data(), payload_bytes_, entry.payload.data());
 			stats_.run_checks = multiway_memory_saturating_add(stats_.run_checks,
 				static_cast<std::uint64_t>(run - runs_.rbegin() + 1));
@@ -475,6 +493,15 @@ namespace texas::solver::multiway
 		stats_.read_nanoseconds += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 			std::chrono::steady_clock::now() - started)
 				.count());
+		if (config_.cache_negative_lookups)
+		{
+			auto& entry = cache_[external_cache_slot(key, cache_.size())];
+			if (entry.valid)
+				++stats_.cache_evictions;
+			entry.key = key;
+			entry.valid = true;
+			entry.found = false;
+		}
 		return false;
 	}
 
@@ -685,13 +712,27 @@ namespace texas::solver::multiway
 			if (entry.valid && entry.key == key)
 			{
 				++stats_.cache_hits;
-				if (!visitor(context, key, entry.payload.data(), payload_bytes_))
+				if (entry.found)
+					++stats_.positive_cache_hits;
+				else
+					++stats_.negative_cache_hits;
+				if (entry.found && !visitor(context, key, entry.payload.data(), payload_bytes_))
 					return false;
 				continue;
 			}
 			++stats_.cache_misses;
 			if (export_filter_ && !export_filter_maybe_contains(export_filter_.get(), key))
+			{
+				if (config_.cache_negative_lookups)
+				{
+					if (entry.valid)
+						++stats_.cache_evictions;
+					entry.key = key;
+					entry.valid = true;
+					entry.found = false;
+				}
 				continue;
+			}
 			const auto started = std::chrono::steady_clock::now();
 			bool found = false;
 			std::size_t checked_runs = 0U;
@@ -759,11 +800,22 @@ namespace texas::solver::multiway
 					std::chrono::steady_clock::now() - started)
 						.count()));
 			if (!found)
+			{
+				if (config_.cache_negative_lookups)
+				{
+					if (entry.valid)
+						++stats_.cache_evictions;
+					entry.key = key;
+					entry.valid = true;
+					entry.found = false;
+				}
 				continue;
+			}
 			if (entry.valid)
 				++stats_.cache_evictions;
 			entry.key = key;
 			entry.valid = true;
+			entry.found = true;
 			std::copy_n(payload.data(), payload_bytes_, entry.payload.data());
 			if (!visitor(context, key, entry.payload.data(), payload_bytes_))
 				return false;
@@ -779,12 +831,28 @@ namespace texas::solver::multiway
 		if (entry.valid && entry.key == key)
 		{
 			++stats_.cache_hits;
+			if (entry.found)
+				++stats_.positive_cache_hits;
+			else
+				++stats_.negative_cache_hits;
+			if (!entry.found)
+				return false;
 			std::copy_n(entry.payload.data(), payload_size, payload);
 			return true;
 		}
 		++stats_.cache_misses;
 		if (export_filter_ && !export_filter_maybe_contains(export_filter_.get(), key))
+		{
+			if (config_.cache_negative_lookups)
+			{
+				if (entry.valid)
+					++stats_.cache_evictions;
+				entry.key = key;
+				entry.valid = true;
+				entry.found = false;
+			}
 			return false;
+		}
 		const auto started = std::chrono::steady_clock::now();
 		for (auto run = runs_.rbegin(); run != runs_.rend(); ++run)
 		{
@@ -798,14 +866,27 @@ namespace texas::solver::multiway
 				++stats_.cache_evictions;
 			entry.key = key;
 			entry.valid = true;
+			entry.found = true;
 			std::copy_n(payload, payload_size, entry.payload.data());
 			stats_.run_checks = multiway_memory_saturating_add(stats_.run_checks,
 				static_cast<std::uint64_t>(run - runs_.rbegin() + 1));
-			stats_.read_nanoseconds += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+			stats_.read_nanoseconds += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - started)
+					.count());
 			return true;
 		}
 		stats_.run_checks = multiway_memory_saturating_add(stats_.run_checks, runs_.size());
-		stats_.read_nanoseconds += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+		stats_.read_nanoseconds += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now() - started)
+				.count());
+		if (config_.cache_negative_lookups)
+		{
+			if (entry.valid)
+				++stats_.cache_evictions;
+			entry.key = key;
+			entry.valid = true;
+			entry.found = false;
+		}
 		return false;
 	}
 

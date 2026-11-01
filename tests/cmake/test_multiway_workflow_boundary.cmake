@@ -4,6 +4,7 @@ endif()
 
 file(READ "${SOURCE_DIR}/examples/CMakeLists.txt" cmake_text)
 file(READ "${SOURCE_DIR}/examples/multiway_workflow_main.cpp" source_text)
+file(READ "${SOURCE_DIR}/src/solver/multiway/workflow/multiway_workflow_config.cpp" workflow_config_text)
 file(READ "${SOURCE_DIR}/src/solver/multiway/blueprint/multiway_blueprint_export.cpp" trainer_text)
 file(READ "${SOURCE_DIR}/src/solver/multiway/workflow/multiway_training_report_json.cpp" report_text)
 file(READ "${SOURCE_DIR}/src/solver/multiway/workflow/multiway_f1_acceptance.cpp" report_reader_text)
@@ -194,7 +195,8 @@ endif()
 string(FIND "${source_text}" "--external-storage-snapshot-dir <dir>" snapshot_option_position)
 string(FIND "${source_text}" "batches != 0U" snapshot_batch_guard_position)
 string(FIND "${source_text}" "workflow.identity_storage_directory = workflow.storage_directory" snapshot_identity_position)
-string(FIND "${source_text}" "config.limits.external_storage.identity_directory = workflow.identity_storage_directory" snapshot_model_identity_position)
+string(FIND "${source_text}" "apply_multiway_workflow_external_storage_config(workflow, config.limits)" snapshot_model_identity_position)
+string(FIND "${workflow_config_text}" "external.identity_directory = workflow.identity_storage_directory" snapshot_identity_mapping_position)
 string(FIND "${source_text}" "restore_multiway_external_checkpoint(" snapshot_restore_position)
 foreach(snapshot_journal "CHECKPOINT_TRAINING_ROLLBACK.tmp" "CATALOG_CURRENT.previous"
         "ROWS_CURRENT.previous" "PAGES_CURRENT.previous" "CURRENT.restore.tmp"
@@ -205,7 +207,7 @@ foreach(snapshot_journal "CHECKPOINT_TRAINING_ROLLBACK.tmp" "CATALOG_CURRENT.pre
     endif()
 endforeach()
 if(snapshot_option_position EQUAL -1 OR snapshot_batch_guard_position EQUAL -1 OR
-   snapshot_identity_position EQUAL -1 OR snapshot_model_identity_position EQUAL -1 OR
+   snapshot_identity_position EQUAL -1 OR snapshot_model_identity_position EQUAL -1 OR snapshot_identity_mapping_position EQUAL -1 OR
    snapshot_restore_position EQUAL -1 OR snapshot_identity_position GREATER snapshot_restore_position OR
    snapshot_model_identity_position GREATER snapshot_restore_position)
     message(FATAL_ERROR "checkpoint-only storage snapshots must preserve identity and redirect restore storage")

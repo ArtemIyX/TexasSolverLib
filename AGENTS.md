@@ -40,7 +40,7 @@ benchmarks, installs, or solver jobs only when explicitly authorized by the user
 
 ### Agent introduction
 
-At the start of each new task, each agent should introduce itself in its first
+At the start of each new task, each sub-agent should introduce itself in its first
 message: `Hey. I'm [name]. Using [model] [effort]`. Use its assigned name, or
 `Codex` for the main agent. Report the actual model and reasoning effort only
 when known; use `unknown` for either value that is unavailable. Subagents should
