@@ -135,6 +135,12 @@ def main() -> int:
                                                     manifest.get("external_row_lookup_profile_scope"))
     lookup_profile_overhead = diagnostic_overrides.get("external_row_lookup_profile_overhead",
                                                        manifest.get("external_row_lookup_profile_overhead"))
+    lookup_detail_enabled = diagnostic_overrides.get("profile_external_row_lookup_detail",
+                                                    manifest.get("profile_external_row_lookup_detail"))
+    lookup_detail_scope = diagnostic_overrides.get("external_row_lookup_detail_profile_scope",
+                                                   manifest.get("external_row_lookup_detail_profile_scope"))
+    lookup_detail_overhead = diagnostic_overrides.get("external_row_lookup_detail_profile_overhead",
+                                                      manifest.get("external_row_lookup_detail_profile_overhead"))
     if tracy_enabled:
         errors.extend(str(error) for error in tracy_manifest.get("errors", []))
     monitor, monitor_errors = read_jsonl(root / "monitor.jsonl")
@@ -170,6 +176,7 @@ def main() -> int:
         scheduled_value = batch_count("scheduled_trajectories")
         scheduled = scheduled_value if isinstance(scheduled_value, int) and scheduled_value >= 0 else 1000
         profiled_lookups = bool(row.get("profile_external_row_lookups", lookup_profile_enabled or False))
+        profiled_lookup_detail = bool(row.get("row_lookup_detail_profiled", lookup_detail_enabled or False))
         elapsed_ns = row.get("elapsed_since_previous_batch_ns")
         duration = float(elapsed_ns) / 1e9 if isinstance(elapsed_ns, (int, float)) else None
         if duration is None or duration <= 0:
@@ -190,6 +197,7 @@ def main() -> int:
                          "checkpoint_previous_batch_ns": row.get("checkpoint_previous_batch_ns",
                                                                   row.get("checkpoint_ns")),
                          "row_lookup_profile_enabled": profiled_lookups,
+                         "row_lookup_detail_profiled": profiled_lookup_detail,
                          "phase_schema": "batch-work-counts-v1" if all(isinstance(batch_count(key), int) for key in (
                              "attempted_trajectories", "accepted_trajectories", "discarded_trajectories")) else
                              "legacy journal; attempted/accepted/discarded counts unavailable"})
@@ -203,10 +211,19 @@ def main() -> int:
                 key = f"{stage}_{suffix}"
                 extra[key] = row.get(key) if row.get("stage_profile_enabled") else None
         for component in ("catalog", "rows", "pages"):
-            for key in ("lookups", "disk_reads", "cache_hits", "positive_cache_hits", "negative_cache_hits", "cache_misses", "run_checks", "compactions", "compaction_ns"):
+            for key in ("runs", "lookups", "disk_reads", "cache_hits", "positive_cache_hits", "negative_cache_hits",
+                        "cache_misses", "run_checks", "compactions", "compaction_ns",
+                        "compaction_read_bytes", "compaction_written_bytes"):
                 extra[f"{component}_{key}"] = (row.get(component) or {}).get(key)
             extra[f"{component}_lookup_ns"] = ((row.get(component) or {}).get("lookup_ns")
                                                  if profiled_lookups and component == "rows" else None)
+        for key in ("row_lookup_detail_calls", "external_row_index_opens", "external_row_index_reads",
+                    "external_row_run_range_skips", "external_row_membership_misses",
+                    "external_row_data_opens", "external_row_data_reads",
+                    "external_row_requested_read_bytes", "external_row_index_open_nanoseconds",
+                    "external_row_index_search_nanoseconds", "external_row_data_open_nanoseconds",
+                    "external_row_data_read_nanoseconds"):
+            extra[key] = row.get(key) if profiled_lookup_detail else None
         previous_elapsed = duration
     end_record = next((r for r in reversed(monitor) if r.get("event") == "end"), {})
     deadline_hit = any(r.get("event") == "deadline_stop" for r in monitor) or "deadline" in str(end_record.get("reason", "")).lower()
@@ -220,13 +237,22 @@ def main() -> int:
         batch = by_batch.get(int(cp.get("workflow_batch", -1)))
         if batch is not None and cp.get("checkpoint_ns") is not None:
             batch["checkpoint_ns"] = cp["checkpoint_ns"]
-    batch_fields = ["workflow_batch", "invocation_batch", "storage_generation", "store_committed_batch", "scheduled_trajectories", "attempted_trajectories", "accepted_trajectories", "discarded_trajectories", "duration_seconds", "scheduled_per_second", "worker_active_ns", "admission_ns", "merge_ns", "aggregate_commit_ns", "catalog_read_ns", "rows_read_ns", "pages_read_ns", "checkpoint_ns", "checkpoint_previous_batch_ns", "phase_schema", "row_lookup_profile_enabled"]
+    batch_fields = ["workflow_batch", "invocation_batch", "storage_generation", "store_committed_batch", "scheduled_trajectories", "attempted_trajectories", "accepted_trajectories", "discarded_trajectories", "duration_seconds", "scheduled_per_second", "worker_active_ns", "admission_ns", "merge_ns", "aggregate_commit_ns", "catalog_read_ns", "rows_read_ns", "pages_read_ns", "checkpoint_ns", "checkpoint_previous_batch_ns", "phase_schema", "row_lookup_profile_enabled", "row_lookup_detail_profiled"]
     batch_fields += ["batch_runner_ns", "stage_profile_enabled", "runner_prepare_ns", "runner_dispatch_wait_ns",
                      "runner_collect_ns", "runner_validation_ns", "runner_admission_ns", "runner_merge_ns",
                      "runner_finalize_ns"]
     batch_fields += [f"{stage}_{suffix}" for stage in ("bucket_lookup", "action_menu_generation", "public_graph_admission", "delta_merge") for suffix in ("inclusive_ns", "calls")]
-    batch_fields += [f"{component}_{key}" for component in ("catalog", "rows", "pages") for key in ("lookups", "disk_reads", "cache_hits", "positive_cache_hits", "negative_cache_hits", "cache_misses", "run_checks", "compactions", "compaction_ns")]
+    batch_fields += [f"{component}_{key}" for component in ("catalog", "rows", "pages") for key in (
+        "runs", "lookups", "disk_reads", "cache_hits", "positive_cache_hits", "negative_cache_hits",
+        "cache_misses", "run_checks", "compactions", "compaction_ns", "compaction_read_bytes",
+        "compaction_written_bytes")]
     batch_fields += [f"{component}_lookup_ns" for component in ("catalog", "rows", "pages")]
+    batch_fields += ["row_lookup_detail_calls", "external_row_index_opens", "external_row_index_reads",
+                     "external_row_run_range_skips", "external_row_membership_misses",
+                     "external_row_data_opens", "external_row_data_reads",
+                     "external_row_requested_read_bytes", "external_row_index_open_nanoseconds",
+                     "external_row_index_search_nanoseconds", "external_row_data_open_nanoseconds",
+                     "external_row_data_read_nanoseconds"]
     write_csv(root / "batches.csv", complete, batch_fields)
     resource_fields = list(resources[0]) if resources else ["utc", "elapsed_seconds", "collector_cost_ms", "working_set_bytes", "peak_working_set_bytes", "private_commit_bytes", "available_physical_bytes", "user_cpu_seconds", "kernel_cpu_seconds", "read_operations", "write_operations", "other_operations", "read_bytes", "write_bytes", "other_bytes"]
     write_csv(root / "resources.csv", resources, resource_fields)
@@ -297,6 +323,20 @@ def main() -> int:
         "external_row_lookup_profile": {"enabled": lookup_profile_enabled,
                                          "scope": lookup_profile_scope,
                                          "overhead": lookup_profile_overhead},
+        "external_row_lookup_detail_profile": {"enabled": lookup_detail_enabled,
+                                                "scope": lookup_detail_scope,
+                                                "overhead": lookup_detail_overhead,
+                                                "metrics": {key: quantiles([float(r[key]) for r in complete
+                                                                            if isinstance(r.get(key), (int, float))])
+                                                            for key in (
+                                                                "row_lookup_detail_calls", "external_row_index_opens",
+                                                                "external_row_index_reads", "external_row_run_range_skips",
+                                                                "external_row_membership_misses", "external_row_data_opens",
+                                                                "external_row_data_reads", "external_row_requested_read_bytes",
+                                                                "external_row_index_open_nanoseconds",
+                                                                "external_row_index_search_nanoseconds",
+                                                                "external_row_data_open_nanoseconds",
+                                                                "external_row_data_read_nanoseconds")}},
         "checkpoint_cycle_duration_ms": quantiles([float(r.get("duration_ms")) for r in monitor if r.get("event") == "checkpoint_cycle" and isinstance(r.get("duration_ms"), (int, float))]),
         "disk_space_amplification": quantiles([float(r.get("amplification")) for r in disk_observations if isinstance(r.get("amplification"), (int, float))]),
         "cpu_core_equivalents_sampled_interval": cpu_cores,
@@ -320,7 +360,7 @@ def main() -> int:
     (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     limitations = ["This short diagnostic prefix is not a 50K trend or qualification.",
                    "Existing journal durations are elapsed since the prior batch callback and can include checkpoint/callback time.",
-                   "Legacy journals lack per-batch work counts. External row lookup timers are opt-in, inclusive under the row-store lock, and overlap read/index/data timers; do not add those durations as exclusive wall time.",
+                   "Legacy journals lack per-batch work counts. External row lookup timers are opt-in, inclusive under the row-store lock, and overlap read/index/data timers; detailed index/data timings are separately opt-in and overlap the inclusive lookup and storage timers.",
                    "Worker, admission, merge, commit, compaction, checkpoint, and lookup timings have distinct scopes and may overlap; they do not form an exclusive wall-time partition.",
                    "Process I/O counters do not measure physical disk traffic; no disk rate or write amplification is inferred.",
                    "Small sample percentiles are descriptive only, not a reliable population P99."]
@@ -347,6 +387,10 @@ def main() -> int:
         lines += ["", "## External row lookup timing", "",
                   f"- Enabled: {lookup_profile_enabled}; scope: {lookup_profile_scope or 'unavailable'}; overhead: {lookup_profile_overhead or 'unavailable'}.",
                   "- Row-store lookup times are inclusive and overlap lower-level read/index timers; catalog and page lookup times are not measured by this option."]
+    if lookup_detail_enabled is not None:
+        lines += ["", "## External row lookup detail", "",
+                  f"- Enabled: {lookup_detail_enabled}; scope: {lookup_detail_scope or 'unavailable'}; overhead: {lookup_detail_overhead or 'unavailable'}.",
+                  "- Index/data stage timings are conditional on actual run searches and overlap inclusive row lookup, disk-read, and storage totals. Treat them as diagnostic scopes, not additive wall time."]
     if tracy_enabled:
         gap = tracy_manifest.get("connection_gap_seconds")
         lines += ["", "## Tracy profile", "",

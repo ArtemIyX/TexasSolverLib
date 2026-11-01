@@ -218,6 +218,65 @@ TEST_CASE(multiway_external_record_store_lookup_timing_is_opt_in_and_counts_cach
 	EXPECT_EQ(default_stats.lookup_nanoseconds, 0U);
 }
 
+TEST_CASE(multiway_external_row_lookup_detail_is_opt_in_and_counts_run_io)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory profiled_directory;
+	TestDirectory default_directory;
+	auto profiled_config = config(profiled_directory.path());
+	profiled_config.profile_row_lookup_detail = true;
+	MultiwayExternalRecordStore profiled_store(profiled_config, 4U);
+	MultiwayExternalRecordStore default_store(config(default_directory.path()), 4U);
+	const auto batch = records(10U);
+	profiled_store.append_batch(1U, 123U, batch);
+	default_store.append_batch(1U, 123U, batch);
+	const std::array<std::uint64_t, 3U> queries = { 10U, 10U, 11U };
+	std::array<std::uint8_t, 4U> profiled_payload{};
+	std::array<std::uint8_t, 4U> default_payload{};
+	for (const auto key : queries)
+	{
+		const auto profiled_found = profiled_store.lookup_detailed(key,
+			profiled_payload.data(), profiled_payload.size());
+		const auto default_found = default_store.lookup_detailed(key,
+			default_payload.data(), default_payload.size());
+		EXPECT_EQ(profiled_found, default_found);
+		EXPECT_EQ(profiled_payload, default_payload);
+	}
+	const auto profiled_stats = profiled_store.stats();
+	const auto default_stats = default_store.stats();
+	EXPECT_EQ(profiled_stats.lookups, 3U);
+	EXPECT_EQ(profiled_stats.row_lookup_detail_calls, 3U);
+	EXPECT_TRUE(profiled_stats.row_index_opens > 0U);
+	EXPECT_TRUE(profiled_stats.row_index_reads > 0U);
+	EXPECT_TRUE(profiled_stats.row_data_opens > 0U);
+	EXPECT_TRUE(profiled_stats.row_data_reads > 0U);
+	EXPECT_EQ(profiled_stats.row_data_reads, 1U);
+	EXPECT_TRUE(profiled_stats.row_requested_read_bytes >= 4U);
+	EXPECT_EQ(default_stats.row_lookup_detail_calls, 0U);
+	EXPECT_EQ(default_stats.row_index_opens, 0U);
+	EXPECT_EQ(default_stats.row_data_reads, 0U);
+}
+
+TEST_CASE(multiway_external_row_detail_aggregates_cumulative_profile_deltas)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto store_config = config(directory.path());
+	store_config.profile_row_lookup_detail = true;
+	MultiwayExternalRecordStore store(store_config, 4U);
+	store.append_batch(1U, 123U, records(10U));
+	MultiwayExternalRecordLookupProfile profile{};
+	std::array<std::uint8_t, 4U> payload{};
+	EXPECT_TRUE(store.lookup_profiled(10U, payload.data(), payload.size(), profile));
+	EXPECT_TRUE(store.lookup_profiled(10U, payload.data(), payload.size(), profile));
+	const auto stats = store.stats();
+	EXPECT_EQ(stats.row_lookup_detail_calls, 2U);
+	EXPECT_EQ(stats.row_index_opens, profile.index_opens);
+	EXPECT_EQ(stats.row_index_reads, profile.index_reads);
+	EXPECT_EQ(stats.row_data_reads, profile.data_reads);
+	EXPECT_EQ(stats.row_requested_read_bytes, profile.requested_bytes);
+}
+
 TEST_CASE(multiway_external_record_store_round_trips_and_recovers_batches)
 {
 	using namespace texas::solver::multiway;

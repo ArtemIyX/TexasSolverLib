@@ -1,5 +1,68 @@
 # Pluribus Roadmap Progress Log
 
+## F1 row-detail configuration test fixture
+
+**Status:** Fixed; static review only
+**Completed:** 2026-11-01
+
+- Moved the external-storage identity comparison to an `ExternalCompactInt32` fixture so the test reaches its intended assertion.
+
+### Files
+
+- `tests/test_multiway_workflow_config.cpp`
+
+### Validation
+
+- Inspected the fingerprint precondition and fixture. Build and test were not run as requested.
+
+### Limitations
+
+- The corrected test requires a human rerun.
+
+## F1 row-detail comparison wrapper
+
+**Status:** Complete; static review only
+**Completed:** 2026-11-01
+
+- Added a Python wrapper for the documented sequential matched row-detail measurements, with an optional fresh run ID stem.
+
+### Files
+
+- `scripts/python/run_f1_rowdetail_comparison.py`
+- `docs/f1_fast_measurement.md`
+
+### Validation
+
+- Statically compared the wrapper with the documented measurement loop. No measurements or tests were run as requested.
+
+### Limitations
+
+- The wrapper has not been exercised at runtime.
+
+## F1 row lookup attribution
+
+**Status:** Implemented; static review only
+**Completed:** 2026-11-01
+
+- Added opt-in row index and data lookup counters and overlapping stage timers, provenance, and matched measurement guidance. Default settings and hard stops are retained.
+- Extended measurement analysis and focused tests. Saved evidence does not identify the individual wall-time contributions of lookup and compaction work.
+
+### Files
+
+- `include/solver/multiway/engine/`, `src/solver/multiway/engine/`, and `examples/multiway_workflow_main.cpp`
+- `include/solver/multiway/workflow/` and `src/solver/multiway/workflow/`
+- `scripts/python/run_f1_measurement.py`, `scripts/python/analyze_f1_measurements.py`, and their focused tests
+- `tests/test_multiway_external_storage.cpp`, `tests/test_multiway_workflow_config.cpp`, `docs/f1_fast_measurement.md`
+
+### Validation
+
+- Independent static review; corrected a counter aggregation defect and added regression coverage.
+- Builds, tests, and measurements were not run as requested.
+
+### Limitations
+
+- Runtime correctness and diagnostic overhead require the documented human-run checks and matched measurements.
+
 ## F1 checkpoint-cycle diagnostics
 
 **Status:** Implemented; static review only

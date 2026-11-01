@@ -20,21 +20,27 @@ class F1MeasurementConfigTests(unittest.TestCase):
 
         ordinary = run_f1_measurement.training_config_lines(
             template, replacements, profile_search_stages=False,
-            negative_row_cache=True, profile_external_row_lookups=False)
+            negative_row_cache=True, profile_external_row_lookups=False,
+            profile_external_row_lookup_detail=False)
         diagnostic = run_f1_measurement.training_config_lines(
             template, replacements, profile_search_stages=False,
-            negative_row_cache=True, profile_external_row_lookups=True)
+            negative_row_cache=True, profile_external_row_lookups=False,
+            profile_external_row_lookup_detail=True)
 
         self.assertIn("profile_external_row_lookups=false", ordinary)
-        self.assertIn("profile_external_row_lookups=true", diagnostic)
+        self.assertIn("profile_external_row_lookups=false", diagnostic)
+        self.assertIn("profile_external_row_lookup_detail=false", ordinary)
+        self.assertIn("profile_external_row_lookup_detail=true", diagnostic)
         self.assertEqual(sum(line.startswith("profile_external_row_lookups=") for line in ordinary), 1)
+        self.assertEqual(sum(line.startswith("profile_external_row_lookup_detail=") for line in ordinary), 1)
 
     def test_template_cannot_override_instrumentation_selection(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "must not set profile_external_row_lookups"):
+        with self.assertRaisesRegex(RuntimeError, "must not set profile_external_row_lookup_detail"):
             run_f1_measurement.training_config_lines(
-                "profile_external_row_lookups=true\n", {},
+                "profile_external_row_lookup_detail=true\n", {},
                 profile_search_stages=False, negative_row_cache=True,
-                profile_external_row_lookups=False)
+                profile_external_row_lookups=False,
+                profile_external_row_lookup_detail=False)
 
 
 if __name__ == "__main__":

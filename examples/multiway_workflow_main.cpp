@@ -656,6 +656,7 @@ namespace
 		std::uint64_t publication_monitor_nanoseconds = 0U;
 		std::uint64_t next_workflow_batch = 0U;
 		bool profile_external_row_lookups = false;
+		bool profile_external_row_lookup_detail = false;
 	};
 #pragma pack(pop)
 
@@ -732,6 +733,20 @@ namespace
 			<< ",\"discarded_trajectories\":" << status.last_batch_discarded_trajectories
 			<< ",\"profile_external_row_lookups\":"
 			<< (diagnostic.profile_external_row_lookups ? "true" : "false")
+			<< ",\"row_lookup_detail_profiled\":"
+			<< (diagnostic.profile_external_row_lookup_detail ? "true" : "false")
+			<< ",\"row_lookup_detail_calls\":" << diagnostic_delta(storage.rows.row_lookup_detail_calls, diagnostic.previous.rows.row_lookup_detail_calls)
+			<< ",\"external_row_index_opens\":" << diagnostic_delta(storage.rows.row_index_opens, diagnostic.previous.rows.row_index_opens)
+			<< ",\"external_row_index_reads\":" << diagnostic_delta(storage.rows.row_index_reads, diagnostic.previous.rows.row_index_reads)
+			<< ",\"external_row_run_range_skips\":" << diagnostic_delta(storage.rows.row_run_range_skips, diagnostic.previous.rows.row_run_range_skips)
+			<< ",\"external_row_membership_misses\":" << diagnostic_delta(storage.rows.row_membership_misses, diagnostic.previous.rows.row_membership_misses)
+			<< ",\"external_row_data_opens\":" << diagnostic_delta(storage.rows.row_data_opens, diagnostic.previous.rows.row_data_opens)
+			<< ",\"external_row_data_reads\":" << diagnostic_delta(storage.rows.row_data_reads, diagnostic.previous.rows.row_data_reads)
+			<< ",\"external_row_requested_read_bytes\":" << diagnostic_delta(storage.rows.row_requested_read_bytes, diagnostic.previous.rows.row_requested_read_bytes)
+			<< ",\"external_row_index_open_nanoseconds\":" << diagnostic_delta(storage.rows.row_index_open_nanoseconds, diagnostic.previous.rows.row_index_open_nanoseconds)
+			<< ",\"external_row_index_search_nanoseconds\":" << diagnostic_delta(storage.rows.row_index_search_nanoseconds, diagnostic.previous.rows.row_index_search_nanoseconds)
+			<< ",\"external_row_data_open_nanoseconds\":" << diagnostic_delta(storage.rows.row_data_open_nanoseconds, diagnostic.previous.rows.row_data_open_nanoseconds)
+			<< ",\"external_row_data_read_nanoseconds\":" << diagnostic_delta(storage.rows.row_data_read_nanoseconds, diagnostic.previous.rows.row_data_read_nanoseconds)
 			<< ",\"storage_generation\":" << storage.training_generation
 			<< ",\"store_committed_batch\":" << storage.committed_batch
 			<< ",\"aggregate_commit_ns\":" << diagnostic_delta(storage.aggregate_commit_nanoseconds, diagnostic.previous.aggregate_commit_nanoseconds)
@@ -1344,6 +1359,19 @@ namespace
 				report.external_storage_cache_hits = telemetry.stats.cache_hits;
 				report.external_storage_cache_misses = telemetry.stats.cache_misses;
 				report.external_storage_cache_evictions = telemetry.stats.cache_evictions;
+				report.row_lookup_detail_profiled = workflow.profile_external_row_lookup_detail;
+				report.row_lookup_detail_calls = telemetry.rows.row_lookup_detail_calls;
+				report.external_row_index_opens = telemetry.rows.row_index_opens;
+				report.external_row_index_reads = telemetry.rows.row_index_reads;
+				report.external_row_run_range_skips = telemetry.rows.row_run_range_skips;
+				report.external_row_membership_misses = telemetry.rows.row_membership_misses;
+				report.external_row_data_opens = telemetry.rows.row_data_opens;
+				report.external_row_data_reads = telemetry.rows.row_data_reads;
+				report.external_row_requested_read_bytes = telemetry.rows.row_requested_read_bytes;
+				report.external_row_index_open_nanoseconds = telemetry.rows.row_index_open_nanoseconds;
+				report.external_row_index_search_nanoseconds = telemetry.rows.row_index_search_nanoseconds;
+				report.external_row_data_open_nanoseconds = telemetry.rows.row_data_open_nanoseconds;
+				report.external_row_data_read_nanoseconds = telemetry.rows.row_data_read_nanoseconds;
 				report.external_storage_page_cache_hits = telemetry.stats.page_cache_hits;
 				report.external_storage_page_cache_misses = telemetry.stats.page_cache_misses;
 				report.external_storage_page_cache_evictions = telemetry.stats.page_cache_evictions;
@@ -1428,6 +1456,7 @@ namespace
 			diagnostic.journal = diagnostic_journal.get();
 			diagnostic.session = &session;
 			diagnostic.profile_external_row_lookups = workflow.profile_external_row_lookups;
+			diagnostic.profile_external_row_lookup_detail = workflow.profile_external_row_lookup_detail;
 			diagnostic.previous = session.external_storage_telemetry(false);
 			diagnostic.starting_batch = session.status().batches;
 			diagnostic.worker_active = session.status().worker_active_nanoseconds;
@@ -1442,8 +1471,12 @@ namespace
 			out << "{\"event\":\"start\",\"schema\":1,\"workflow_batch\":" << session.status().batches
 				<< ",\"profile_external_row_lookups\":"
 				<< (diagnostic.profile_external_row_lookups ? "true" : "false")
+				<< ",\"profile_external_row_lookup_detail\":"
+				<< (diagnostic.profile_external_row_lookup_detail ? "true" : "false")
 				<< ",\"external_row_lookup_profile_scope\":\"rows record-store lookup inclusive of cache and run search, excluding mutex wait\""
 				<< ",\"external_row_lookup_profile_overhead\":\"one steady-clock interval per row-store lookup; diagnostic runs only\""
+				<< ",\"external_row_lookup_detail_scope\":\"row-store cache-miss lookup internals; per-run index open, binary search, data open and data read timers; excludes cache-hit work and mutex wait\""
+				<< ",\"external_row_lookup_detail_overhead\":\"two steady-clock reads per timed per-run index/data operation plus diagnostic counters; diagnostic runs only\""
 				<< ",\"storage_generation\":" << diagnostic.previous.training_generation
 				<< ",\"store_committed_batch\":" << diagnostic.previous.committed_batch << '}';
 			diagnostic_journal->append(out.str());

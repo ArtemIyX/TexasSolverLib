@@ -63,6 +63,8 @@ namespace texas::solver::multiway
 		// Adds one steady-clock interval around each record-store lookup.
 		// Intended only for bounded diagnostics; disabled by default.
 		bool profile_row_lookups = false;
+		// Adds per-run index/data operation counters and timers; disabled by default.
+		bool profile_row_lookup_detail = false;
 
 		/** Validates storage limits against the record payload size. */
 		void validate(std::size_t payload_bytes) const;
@@ -105,6 +107,18 @@ namespace texas::solver::multiway
 		std::uint64_t commit_nanoseconds = 0U;
 		std::uint64_t compactions = 0U;
 		std::uint64_t compaction_nanoseconds = 0U;
+		std::uint64_t row_lookup_detail_calls = 0U;
+		std::uint64_t row_index_opens = 0U;
+		std::uint64_t row_index_reads = 0U;
+		std::uint64_t row_run_range_skips = 0U;
+		std::uint64_t row_membership_misses = 0U;
+		std::uint64_t row_data_opens = 0U;
+		std::uint64_t row_data_reads = 0U;
+		std::uint64_t row_requested_read_bytes = 0U;
+		std::uint64_t row_index_open_nanoseconds = 0U;
+		std::uint64_t row_index_search_nanoseconds = 0U;
+		std::uint64_t row_data_open_nanoseconds = 0U;
+		std::uint64_t row_data_read_nanoseconds = 0U;
 	};
 #pragma pack(pop)
 
@@ -343,8 +357,13 @@ namespace texas::solver::multiway
 		[[nodiscard]] bool lookup(std::uint64_t key, std::vector<std::uint8_t>& payload) const;
 		[[nodiscard]] bool lookup(std::uint64_t key, std::uint8_t* payload,
 			std::size_t payload_size) const;
+		/** Finds a key and records per-run I/O details when enabled in the config. */
+		[[nodiscard]] bool lookup_detailed(std::uint64_t key, std::uint8_t* payload,
+			std::size_t payload_size) const;
 		[[nodiscard]] bool lookup_profiled(std::uint64_t key, std::vector<std::uint8_t>& payload,
 			MultiwayExternalRecordLookupProfile& profile) const;
+		[[nodiscard]] bool lookup_profiled(std::uint64_t key, std::uint8_t* payload,
+			std::size_t payload_size, MultiwayExternalRecordLookupProfile& profile) const;
 		// Caller budgets this fixed allocation and holds a stable storage lease.
 		static constexpr std::size_t export_filter_bytes = 1024U * 1024U;
 		void begin_export_filter() const;

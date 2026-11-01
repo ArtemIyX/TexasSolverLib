@@ -22,6 +22,7 @@ namespace texas::solver::multiway
 		external.row_page_cache_bytes = workflow.row_page_cache_bytes;
 		external.negative_row_cache_enabled = workflow.negative_row_cache_enabled;
 		external.profile_external_row_lookups = workflow.profile_external_row_lookups;
+		external.profile_external_row_lookup_detail = workflow.profile_external_row_lookup_detail;
 		external.maximum_wal_bytes = workflow.maximum_wal_bytes;
 		external.segment_target_bytes = workflow.segment_target_bytes;
 		external.compaction_fan_in = workflow.compaction_fan_in;

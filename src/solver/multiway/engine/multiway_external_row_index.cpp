@@ -154,7 +154,7 @@ namespace texas::solver::multiway
 		if (state.value == 0U || seat < 0 || seat >= 6)
 			return false;
 		std::array<std::uint8_t, 8U + 6U * 24U> payload{};
-		if (!store_.lookup(state.value, payload.data(), payload.size()))
+		if (!store_.lookup_detailed(state.value, payload.data(), payload.size()))
 			return false;
 		if (payload.size() != 8U + 6U * 24U || read_u32(payload.data()) != 0x3152574dU || read_u32(payload.data() + 4U) != 1U)
 			throw std::invalid_argument("external row metadata record schema is invalid");

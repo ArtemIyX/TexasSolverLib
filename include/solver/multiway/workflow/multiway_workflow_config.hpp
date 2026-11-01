@@ -79,6 +79,8 @@ namespace texas::solver::multiway
 		bool profile_search_stages = false;
 		// Adds one clock interval per external record-store lookup.
 		bool profile_external_row_lookups = false;
+		// Adds index/data operation timers on row-store misses; bounded diagnostics only.
+		bool profile_external_row_lookup_detail = false;
 		std::uint32_t max_decision_depth = 0U;
 		std::uint32_t max_public_chance_depth = 0U;
 		std::uint64_t deterministic_seed = 0U;

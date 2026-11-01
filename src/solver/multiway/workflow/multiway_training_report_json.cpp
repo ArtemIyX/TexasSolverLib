@@ -665,6 +665,19 @@ namespace texas::solver::multiway::training_report_detail
 			   << ",\n  \"external_storage_cache_hits\": " << report.external_storage_cache_hits
 			   << ",\n  \"external_storage_cache_misses\": " << report.external_storage_cache_misses
 			   << ",\n  \"external_storage_cache_evictions\": " << report.external_storage_cache_evictions
+			   << ",\n  \"row_lookup_detail_profiled\": " << (report.row_lookup_detail_profiled ? "true" : "false")
+			   << ",\n  \"row_lookup_detail_calls\": " << report.row_lookup_detail_calls
+			   << ",\n  \"external_row_index_opens\": " << report.external_row_index_opens
+			   << ",\n  \"external_row_index_reads\": " << report.external_row_index_reads
+			   << ",\n  \"external_row_run_range_skips\": " << report.external_row_run_range_skips
+			   << ",\n  \"external_row_membership_misses\": " << report.external_row_membership_misses
+			   << ",\n  \"external_row_data_opens\": " << report.external_row_data_opens
+			   << ",\n  \"external_row_data_reads\": " << report.external_row_data_reads
+			   << ",\n  \"external_row_requested_read_bytes\": " << report.external_row_requested_read_bytes
+			   << ",\n  \"external_row_index_open_nanoseconds\": " << report.external_row_index_open_nanoseconds
+			   << ",\n  \"external_row_index_search_nanoseconds\": " << report.external_row_index_search_nanoseconds
+			   << ",\n  \"external_row_data_open_nanoseconds\": " << report.external_row_data_open_nanoseconds
+			   << ",\n  \"external_row_data_read_nanoseconds\": " << report.external_row_data_read_nanoseconds
 			   << ",\n  \"external_storage_page_cache_hits\": " << report.external_storage_page_cache_hits
 			   << ",\n  \"external_storage_page_cache_misses\": " << report.external_storage_page_cache_misses
 			   << ",\n  \"external_storage_page_cache_evictions\": " << report.external_storage_page_cache_evictions

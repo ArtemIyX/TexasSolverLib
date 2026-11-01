@@ -271,11 +271,13 @@ def export_tracy_zones(exporter: Path, trace_path: Path, run_dir: Path) -> list[
 
 def training_config_lines(template_text: str, replacements: dict[str, Path], *,
                           profile_search_stages: bool, negative_row_cache: bool,
-                          profile_external_row_lookups: bool) -> list[str]:
+                          profile_external_row_lookups: bool,
+                          profile_external_row_lookup_detail: bool) -> list[str]:
     """Build measurement config overrides without changing the F1 workload profile."""
     seen: set[str] = set()
     lines: list[str] = []
-    forbidden = ("profile_search_stages", "negative_row_cache_enabled", "profile_external_row_lookups")
+    forbidden = ("profile_search_stages", "negative_row_cache_enabled", "profile_external_row_lookups",
+                 "profile_external_row_lookup_detail")
     for line in template_text.splitlines():
         key, separator, _ = line.partition("=")
         if separator and key in forbidden:
@@ -292,6 +294,7 @@ def training_config_lines(template_text: str, replacements: dict[str, Path], *,
         lines.append("profile_search_stages=true")
     lines.append(f"negative_row_cache_enabled={'true' if negative_row_cache else 'false'}")
     lines.append(f"profile_external_row_lookups={'true' if profile_external_row_lookups else 'false'}")
+    lines.append(f"profile_external_row_lookup_detail={'true' if profile_external_row_lookup_detail else 'false'}")
     return lines
 
 
@@ -307,6 +310,8 @@ def main() -> int:
                         help="enable intrusive per-decision stage clocks for diagnostic runs")
     parser.add_argument("--profile-external-row-lookups", action="store_true",
                         help="enable intrusive per-store-lookup clocks for diagnostic runs")
+    parser.add_argument("--profile-external-row-lookup-detail", action="store_true",
+                        help="enable detailed row index/data lookup counters and stage timings for diagnostic runs")
     parser.add_argument("--tracy", action="store_true",
                         help="capture an explicit Tracy-enabled F1 trainer")
     parser.add_argument("--tracy-capture-path", type=Path,
@@ -361,7 +366,8 @@ def main() -> int:
     config_lines = training_config_lines(TEMPLATE.read_text(encoding="utf-8"), replacements,
         profile_search_stages=args.profile_search_stages,
         negative_row_cache=args.negative_row_cache == "on",
-        profile_external_row_lookups=args.profile_external_row_lookups)
+        profile_external_row_lookups=args.profile_external_row_lookups,
+        profile_external_row_lookup_detail=args.profile_external_row_lookup_detail)
     config.write_text("\n".join(config_lines) + "\n", encoding="utf-8")
     trainer_hash, bucket_hash = sha256(trainer), sha256(BUCKETS)
     config_hash = sha256(config)
@@ -386,6 +392,9 @@ def main() -> int:
                     "profile_external_row_lookups": args.profile_external_row_lookups,
                     "external_row_lookup_profile_scope": "per row-index ExternalRecordStore lookup under the store lock; includes cache/filter/index/run/read work, excludes mutex wait, and overlaps lower-level read timers",
                     "external_row_lookup_profile_overhead": "disabled by default; enabled mode adds steady_clock reads around every row-presence store lookup and can materially perturb lookup-heavy timings",
+                    "profile_external_row_lookup_detail": args.profile_external_row_lookup_detail,
+                    "external_row_lookup_detail_profile_scope": "row-store cache-miss lookup internals; per-run index open, binary search, data open and data read timers; excludes cache-hit work and mutex wait",
+                    "external_row_lookup_detail_profile_overhead": "disabled by default; enabled mode adds diagnostic counters and two steady_clock reads per timed per-run index/data operation; use diagnostic runs only",
                     "negative_row_cache_enabled": args.negative_row_cache == "on"}, "input_hashing": "completed before trainer launch; may warm the OS file cache",
                 "total_physical_memory_bytes": physical_memory_total()}
     if args.tracy:

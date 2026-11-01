@@ -426,14 +426,51 @@ namespace texas::solver::multiway
 		return lookup_unlocked(key, payload, payload_size);
 	}
 
+	bool MultiwayExternalRecordStore::lookup_detailed(std::uint64_t key,
+		std::uint8_t* payload, std::size_t payload_size) const
+	{
+		if (!config_.profile_row_lookup_detail)
+			return lookup(key, payload, payload_size);
+		MultiwayExternalRecordLookupProfile profile{};
+		return lookup_profiled(key, payload, payload_size, profile);
+	}
+
 	bool MultiwayExternalRecordStore::lookup_profiled(std::uint64_t key,
 		std::vector<std::uint8_t>& payload, MultiwayExternalRecordLookupProfile& profile) const
 	{
 		payload.resize(payload_bytes_);
+		return lookup_profiled(key, payload.data(), payload.size(), profile);
+	}
+
+	bool MultiwayExternalRecordStore::lookup_profiled(std::uint64_t key,
+		std::uint8_t* payload, std::size_t payload_size,
+		MultiwayExternalRecordLookupProfile& profile) const
+	{
+		if (payload == nullptr || payload_size != payload_bytes_)
+			throw std::invalid_argument("external lookup output buffer has the wrong size");
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (failed_)
 			throw std::runtime_error("external storage is unavailable after a failed batch");
 		OptionalExternalTimer lookup_timer(config_.profile_row_lookups ? &stats_.lookup_nanoseconds : nullptr);
+		const auto profile_before = profile;
+		if (config_.profile_row_lookup_detail)
+			stats_.row_lookup_detail_calls = multiway_memory_saturating_add(
+				stats_.row_lookup_detail_calls, 1U);
+		const auto accumulate_detail = [&]() {
+			if (!config_.profile_row_lookup_detail)
+				return;
+			stats_.row_index_opens = multiway_memory_saturating_add(stats_.row_index_opens, profile.index_opens - profile_before.index_opens);
+			stats_.row_index_reads = multiway_memory_saturating_add(stats_.row_index_reads, profile.index_reads - profile_before.index_reads);
+			stats_.row_run_range_skips = multiway_memory_saturating_add(stats_.row_run_range_skips, profile.run_range_skips - profile_before.run_range_skips);
+			stats_.row_membership_misses = multiway_memory_saturating_add(stats_.row_membership_misses, profile.membership_misses - profile_before.membership_misses);
+			stats_.row_data_opens = multiway_memory_saturating_add(stats_.row_data_opens, profile.data_opens - profile_before.data_opens);
+			stats_.row_data_reads = multiway_memory_saturating_add(stats_.row_data_reads, profile.data_reads - profile_before.data_reads);
+			stats_.row_requested_read_bytes = multiway_memory_saturating_add(stats_.row_requested_read_bytes, profile.requested_bytes - profile_before.requested_bytes);
+			stats_.row_index_open_nanoseconds = multiway_memory_saturating_add(stats_.row_index_open_nanoseconds, profile.index_open_nanoseconds - profile_before.index_open_nanoseconds);
+			stats_.row_index_search_nanoseconds = multiway_memory_saturating_add(stats_.row_index_search_nanoseconds, profile.index_search_nanoseconds - profile_before.index_search_nanoseconds);
+			stats_.row_data_open_nanoseconds = multiway_memory_saturating_add(stats_.row_data_open_nanoseconds, profile.data_open_nanoseconds - profile_before.data_open_nanoseconds);
+			stats_.row_data_read_nanoseconds = multiway_memory_saturating_add(stats_.row_data_read_nanoseconds, profile.data_read_nanoseconds - profile_before.data_read_nanoseconds);
+		};
 		++stats_.lookups;
 		auto& cached = cache_[external_cache_slot(key, cache_.size())];
 		if (cached.valid && cached.key == key)
@@ -444,8 +481,12 @@ namespace texas::solver::multiway
 			else
 				++stats_.negative_cache_hits;
 			if (!cached.found)
+			{
+				accumulate_detail();
 				return false;
-			std::copy_n(cached.payload.data(), payload_bytes_, payload.data());
+			}
+			std::copy_n(cached.payload.data(), payload_bytes_, payload);
+			accumulate_detail();
 			return true;
 		}
 		++stats_.cache_misses;
@@ -461,6 +502,7 @@ namespace texas::solver::multiway
 				entry.valid = true;
 				entry.found = false;
 			}
+			accumulate_detail();
 			return false;
 		}
 		const auto started = std::chrono::steady_clock::now();
@@ -473,7 +515,7 @@ namespace texas::solver::multiway
 				continue;
 			}
 			++stats_.disk_reads;
-			if (!lookup_run_profiled(*run, key, payload.data(), payload.size(), profile))
+			if (!lookup_run_profiled(*run, key, payload, payload_size, profile))
 				continue;
 			auto& entry = cache_[external_cache_slot(key, cache_.size())];
 			if (entry.valid)
@@ -481,12 +523,13 @@ namespace texas::solver::multiway
 			entry.key = key;
 			entry.valid = true;
 			entry.found = true;
-			std::copy_n(payload.data(), payload_bytes_, entry.payload.data());
+			std::copy_n(payload, payload_bytes_, entry.payload.data());
 			stats_.run_checks = multiway_memory_saturating_add(stats_.run_checks,
 				static_cast<std::uint64_t>(run - runs_.rbegin() + 1));
 			stats_.read_nanoseconds += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 				std::chrono::steady_clock::now() - started)
 					.count());
+			accumulate_detail();
 			return true;
 		}
 		stats_.run_checks = multiway_memory_saturating_add(stats_.run_checks, runs_.size());
@@ -502,6 +545,7 @@ namespace texas::solver::multiway
 			entry.valid = true;
 			entry.found = false;
 		}
+		accumulate_detail();
 		return false;
 	}
 

@@ -78,6 +78,9 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
                     "profile_external_row_lookups": True,
                     "external_row_lookup_profile_scope": "store lookup; includes lower-level reads",
                     "external_row_lookup_profile_overhead": "per lookup steady_clock reads",
+                    "profile_external_row_lookup_detail": True,
+                    "external_row_lookup_detail_profile_scope": "per-run index/data operation counters and stage timings",
+                    "external_row_lookup_detail_profile_overhead": "opt-in stage clocks around run operations",
                 },
             }), encoding="utf-8")
             (root / "monitor.jsonl").write_text(
@@ -100,9 +103,24 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
                 "scheduled_trajectories": 1000, "attempted_trajectories": 900,
                 "accepted_trajectories": 700, "discarded_trajectories": 200,
                 "profile_external_row_lookups": True,
+                "row_lookup_detail_profiled": True,
+                "row_lookup_detail_calls": 12,
+                "external_row_index_opens": 5,
+                "external_row_index_reads": 5,
+                "external_row_run_range_skips": 2,
+                "external_row_membership_misses": 3,
+                "external_row_data_opens": 3,
+                "external_row_data_reads": 3,
+                "external_row_requested_read_bytes": 240,
+                "external_row_index_open_nanoseconds": 100,
+                "external_row_index_search_nanoseconds": 200,
+                "external_row_data_open_nanoseconds": 300,
+                "external_row_data_read_nanoseconds": 400,
                 "checkpoint_previous_batch_ns": 333,
-                "catalog": {"lookups": 2, "lookup_ns": 222},
-                "rows": {"lookups": 12, "disk_reads": 5, "lookup_ns": 3456, "cache_hits": 4,
+                "catalog": {"runs": 3, "lookups": 2, "lookup_ns": 222, "compactions": 1,
+                            "compaction_ns": 500, "compaction_read_bytes": 600,
+                            "compaction_written_bytes": 700},
+                "rows": {"runs": 4, "lookups": 12, "disk_reads": 5, "lookup_ns": 3456, "cache_hits": 4,
                          "cache_misses": 8, "run_checks": 3},
                 "pages": {"lookups": 1, "lookup_ns": 111},
             }) + "\n" + json.dumps({"event": "checkpoint", "workflow_batch": 1,
@@ -121,7 +139,19 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
             self.assertEqual(batch["rows_lookups"], "12")
             self.assertEqual(batch["rows_disk_reads"], "5")
             self.assertEqual(batch["rows_lookup_ns"], "3456")
+            self.assertEqual(batch["row_lookup_detail_profiled"], "True")
+            self.assertEqual(batch["row_lookup_detail_calls"], "12")
+            self.assertEqual(batch["external_row_index_opens"], "5")
+            self.assertEqual(batch["external_row_run_range_skips"], "2")
+            self.assertEqual(batch["external_row_requested_read_bytes"], "240")
+            self.assertEqual(batch["external_row_index_search_nanoseconds"], "200")
             self.assertEqual(batch["catalog_lookups"], "2")
+            self.assertEqual(batch["catalog_runs"], "3")
+            self.assertEqual(batch["catalog_compactions"], "1")
+            self.assertEqual(batch["catalog_compaction_ns"], "500")
+            self.assertEqual(batch["catalog_compaction_read_bytes"], "600")
+            self.assertEqual(batch["catalog_compaction_written_bytes"], "700")
+            self.assertEqual(batch["rows_runs"], "4")
             self.assertEqual(batch["catalog_lookup_ns"], "")
             self.assertEqual(batch["pages_lookup_ns"], "")
             self.assertEqual(batch["runner_prepare_ns"], "100")
@@ -132,6 +162,9 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
             self.assertTrue(summary["external_row_lookup_profile"]["enabled"])
             self.assertEqual(summary["final_report_checkpoint_wall_nanoseconds"], 777)
             self.assertIn("includes lower-level reads", (root / "summary.md").read_text(encoding="utf-8"))
+            self.assertIn("per-run index/data operation counters", (root / "summary.md").read_text(encoding="utf-8"))
+            self.assertTrue(json.loads((root / "summary.json").read_text(encoding="utf-8"))[
+                "external_row_lookup_detail_profile"]["enabled"])
 
     def test_unprofiled_lookup_timing_is_not_exported(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -147,6 +180,8 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
                 "scheduled_trajectories": 1000, "attempted_trajectories": 1,
                 "accepted_trajectories": 1, "discarded_trajectories": 0,
                 "profile_external_row_lookups": False,
+                "row_lookup_detail_profiled": False,
+                "external_row_index_opens": 7,
                 "rows": {"lookups": 9, "lookup_ns": 999},
             }) + "\n", encoding="utf-8")
             with patch.object(sys, "argv", ["analyze_f1_measurements.py", "--run-dir", str(root)]):
@@ -155,6 +190,7 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
                 batch = next(csv.DictReader(stream))
             self.assertEqual(batch["rows_lookups"], "9")
             self.assertEqual(batch["rows_lookup_ns"], "")
+            self.assertEqual(batch["external_row_index_opens"], "")
 
 
 if __name__ == "__main__":

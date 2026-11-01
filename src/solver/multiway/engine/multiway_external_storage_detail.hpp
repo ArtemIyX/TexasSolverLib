@@ -275,6 +275,18 @@ namespace texas::solver::multiway
 			target.commit_nanoseconds = multiway_memory_saturating_add(target.commit_nanoseconds, source.commit_nanoseconds);
 			target.compactions = multiway_memory_saturating_add(target.compactions, source.compactions);
 			target.compaction_nanoseconds = multiway_memory_saturating_add(target.compaction_nanoseconds, source.compaction_nanoseconds);
+			target.row_lookup_detail_calls = multiway_memory_saturating_add(target.row_lookup_detail_calls, source.row_lookup_detail_calls);
+			target.row_index_opens = multiway_memory_saturating_add(target.row_index_opens, source.row_index_opens);
+			target.row_index_reads = multiway_memory_saturating_add(target.row_index_reads, source.row_index_reads);
+			target.row_run_range_skips = multiway_memory_saturating_add(target.row_run_range_skips, source.row_run_range_skips);
+			target.row_membership_misses = multiway_memory_saturating_add(target.row_membership_misses, source.row_membership_misses);
+			target.row_data_opens = multiway_memory_saturating_add(target.row_data_opens, source.row_data_opens);
+			target.row_data_reads = multiway_memory_saturating_add(target.row_data_reads, source.row_data_reads);
+			target.row_requested_read_bytes = multiway_memory_saturating_add(target.row_requested_read_bytes, source.row_requested_read_bytes);
+			target.row_index_open_nanoseconds = multiway_memory_saturating_add(target.row_index_open_nanoseconds, source.row_index_open_nanoseconds);
+			target.row_index_search_nanoseconds = multiway_memory_saturating_add(target.row_index_search_nanoseconds, source.row_index_search_nanoseconds);
+			target.row_data_open_nanoseconds = multiway_memory_saturating_add(target.row_data_open_nanoseconds, source.row_data_open_nanoseconds);
+			target.row_data_read_nanoseconds = multiway_memory_saturating_add(target.row_data_read_nanoseconds, source.row_data_read_nanoseconds);
 		}
 		[[maybe_unused]] std::size_t external_cache_slot(std::uint64_t key, std::size_t capacity) noexcept
 		{

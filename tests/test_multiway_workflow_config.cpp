@@ -77,6 +77,41 @@ TEST_CASE(multiway_workflow_config_selects_external_row_lookup_timing_without_ch
 	EXPECT_TRUE(limits.external_storage.profile_external_row_lookups);
 }
 
+TEST_CASE(multiway_workflow_config_selects_external_row_lookup_detail_without_changing_identity)
+{
+	using namespace texas::solver::multiway;
+	const auto disabled = parse_multiway_workflow_config(valid_config);
+	const auto enabled = parse_multiway_workflow_config(
+		std::string(valid_config) + "profile_external_row_lookup_detail=true\n");
+	EXPECT_TRUE(!disabled.profile_external_row_lookup_detail);
+	EXPECT_TRUE(enabled.profile_external_row_lookup_detail);
+	EXPECT_EQ(enabled.fingerprint(), disabled.fingerprint());
+	const auto round_trip = parse_multiway_workflow_config(
+		serialize_multiway_workflow_config(enabled));
+	EXPECT_TRUE(round_trip.profile_external_row_lookup_detail);
+	EXPECT_THROW(parse_multiway_workflow_config(
+		std::string(valid_config) + "profile_external_row_lookup_detail=on\n"), std::invalid_argument);
+
+	auto external_text = std::string(valid_config);
+	external_text.replace(external_text.find("storage_backend=CompactInt32"),
+		std::strlen("storage_backend=CompactInt32"), "storage_backend=ExternalCompactInt32");
+	external_text += "storage_directory=external-store\npublic_catalog_cache_bytes=4096\nrow_page_cache_bytes=8192\n"
+			"maximum_wal_bytes=65536\nsegment_target_bytes=65536\ncompaction_fan_in=2\n"
+			"compaction_scratch_bytes=4096\ndisk_reserve_bytes=1000000\nsynchronous_durability=false\n"
+			"maximum_public_states=1000\nmaximum_sparse_values=10000\n"
+			"worker_delta_capacity=10000\ndiscovery_capacity=1000\ntrajectories_per_batch=10\ncheckpoint_interval=1\n"
+			"disk_space_requirement_bytes=1000000\nprocess_memory_limit_bytes=1000000000\n";
+	external_text.replace(external_text.find("maximum_sparse_rows=UNRESOLVED"),
+		std::strlen("maximum_sparse_rows=UNRESOLVED"), "maximum_sparse_rows=1000");
+	const auto external_disabled = parse_multiway_workflow_config(external_text);
+	const auto external = parse_multiway_workflow_config(
+		external_text + "profile_external_row_lookup_detail=true\n");
+	EXPECT_EQ(external.external_storage_fingerprint(), external_disabled.external_storage_fingerprint());
+	texas::MultiwaySolverLimits limits;
+	apply_multiway_workflow_external_storage_config(external, limits);
+	EXPECT_TRUE(limits.external_storage.profile_external_row_lookup_detail);
+}
+
 TEST_CASE(multiway_workflow_config_selects_negative_row_cache_and_tracks_identity)
 {
 	using namespace texas::solver::multiway;

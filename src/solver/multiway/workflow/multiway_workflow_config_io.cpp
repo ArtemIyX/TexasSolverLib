@@ -157,6 +157,15 @@ namespace texas::solver::multiway
 				else
 					throw std::invalid_argument("invalid profile_external_row_lookups");
 			}
+			else if (key == "profile_external_row_lookup_detail")
+			{
+				if (value == "true")
+					result.profile_external_row_lookup_detail = true;
+				else if (value == "false")
+					result.profile_external_row_lookup_detail = false;
+				else
+					throw std::invalid_argument("invalid profile_external_row_lookup_detail");
+			}
 			else if (key == "max_decision_depth")
 				result.max_decision_depth = static_cast<std::uint32_t>(n());
 			else if (key == "max_public_chance_depth")
@@ -305,6 +314,7 @@ namespace texas::solver::multiway
 		}
 		line("profile_search_stages", config.profile_search_stages ? "true" : "false");
 		line("profile_external_row_lookups", config.profile_external_row_lookups ? "true" : "false");
+		line("profile_external_row_lookup_detail", config.profile_external_row_lookup_detail ? "true" : "false");
 		line("max_decision_depth", config.max_decision_depth);
 		line("max_public_chance_depth", config.max_public_chance_depth);
 		line("deterministic_seed", config.deterministic_seed);
