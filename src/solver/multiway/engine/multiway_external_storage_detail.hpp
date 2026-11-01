@@ -248,6 +248,16 @@ namespace texas::solver::multiway
 				throw std::length_error("external storage byte count overflows uint64");
 			return left + right;
 		}
+		[[maybe_unused]] std::size_t external_record_size_bin(std::uint64_t record_count) noexcept
+		{
+			if (record_count <= 1'024U)
+				return 0U;
+			if (record_count <= 16'384U)
+				return 1U;
+			if (record_count <= 262'144U)
+				return 2U;
+			return 3U;
+		}
 		[[maybe_unused]] void add_storage_stats(MultiwayExternalStorageStats& target,
 			const MultiwayExternalStorageStats& source)
 		{
@@ -287,6 +297,48 @@ namespace texas::solver::multiway
 			target.row_index_search_nanoseconds = multiway_memory_saturating_add(target.row_index_search_nanoseconds, source.row_index_search_nanoseconds);
 			target.row_data_open_nanoseconds = multiway_memory_saturating_add(target.row_data_open_nanoseconds, source.row_data_open_nanoseconds);
 			target.row_data_read_nanoseconds = multiway_memory_saturating_add(target.row_data_read_nanoseconds, source.row_data_read_nanoseconds);
+			for (std::size_t index = 0U; index < target.row_scalar_index_opens_by_size.size(); ++index)
+			{
+				target.row_scalar_index_opens_by_size[index] = multiway_memory_saturating_add(target.row_scalar_index_opens_by_size[index], source.row_scalar_index_opens_by_size[index]);
+				target.row_scalar_index_reads_by_size[index] = multiway_memory_saturating_add(target.row_scalar_index_reads_by_size[index], source.row_scalar_index_reads_by_size[index]);
+				target.row_scalar_range_skips_by_size[index] = multiway_memory_saturating_add(target.row_scalar_range_skips_by_size[index], source.row_scalar_range_skips_by_size[index]);
+				target.row_scalar_index_hits_by_size[index] = multiway_memory_saturating_add(target.row_scalar_index_hits_by_size[index], source.row_scalar_index_hits_by_size[index]);
+				target.row_scalar_index_misses_by_size[index] = multiway_memory_saturating_add(target.row_scalar_index_misses_by_size[index], source.row_scalar_index_misses_by_size[index]);
+				target.row_bulk_range_skips_by_size[index] = multiway_memory_saturating_add(target.row_bulk_range_skips_by_size[index], source.row_bulk_range_skips_by_size[index]);
+				target.row_bulk_searched_runs_by_size[index] = multiway_memory_saturating_add(target.row_bulk_searched_runs_by_size[index], source.row_bulk_searched_runs_by_size[index]);
+				target.row_bulk_index_opens_by_size[index] = multiway_memory_saturating_add(target.row_bulk_index_opens_by_size[index], source.row_bulk_index_opens_by_size[index]);
+				target.row_bulk_index_reads_by_size[index] = multiway_memory_saturating_add(target.row_bulk_index_reads_by_size[index], source.row_bulk_index_reads_by_size[index]);
+				target.row_bulk_search_hits_by_size[index] = multiway_memory_saturating_add(target.row_bulk_search_hits_by_size[index], source.row_bulk_search_hits_by_size[index]);
+				target.row_bulk_search_misses_by_size[index] = multiway_memory_saturating_add(target.row_bulk_search_misses_by_size[index], source.row_bulk_search_misses_by_size[index]);
+				target.row_bulk_key_comparisons_by_size[index] = multiway_memory_saturating_add(target.row_bulk_key_comparisons_by_size[index], source.row_bulk_key_comparisons_by_size[index]);
+				target.row_bulk_entries_advanced_by_size[index] = multiway_memory_saturating_add(target.row_bulk_entries_advanced_by_size[index], source.row_bulk_entries_advanced_by_size[index]);
+			}
+			target.row_scalar_cache_hits = multiway_memory_saturating_add(target.row_scalar_cache_hits, source.row_scalar_cache_hits);
+			target.row_scalar_positive_cache_hits = multiway_memory_saturating_add(target.row_scalar_positive_cache_hits, source.row_scalar_positive_cache_hits);
+			target.row_scalar_negative_cache_hits = multiway_memory_saturating_add(target.row_scalar_negative_cache_hits, source.row_scalar_negative_cache_hits);
+			target.row_scalar_cache_misses = multiway_memory_saturating_add(target.row_scalar_cache_misses, source.row_scalar_cache_misses);
+			target.row_scalar_search_hits = multiway_memory_saturating_add(target.row_scalar_search_hits, source.row_scalar_search_hits);
+			target.row_scalar_search_misses = multiway_memory_saturating_add(target.row_scalar_search_misses, source.row_scalar_search_misses);
+			target.row_scalar_membership_misses = multiway_memory_saturating_add(target.row_scalar_membership_misses, source.row_scalar_membership_misses);
+			target.row_bulk_lookup_calls = multiway_memory_saturating_add(target.row_bulk_lookup_calls, source.row_bulk_lookup_calls);
+			target.row_bulk_lookup_keys = multiway_memory_saturating_add(target.row_bulk_lookup_keys, source.row_bulk_lookup_keys);
+			target.row_bulk_cache_hits = multiway_memory_saturating_add(target.row_bulk_cache_hits, source.row_bulk_cache_hits);
+			target.row_bulk_positive_cache_hits = multiway_memory_saturating_add(target.row_bulk_positive_cache_hits, source.row_bulk_positive_cache_hits);
+			target.row_bulk_negative_cache_hits = multiway_memory_saturating_add(target.row_bulk_negative_cache_hits, source.row_bulk_negative_cache_hits);
+			target.row_bulk_cache_misses = multiway_memory_saturating_add(target.row_bulk_cache_misses, source.row_bulk_cache_misses);
+			target.row_bulk_search_hits = multiway_memory_saturating_add(target.row_bulk_search_hits, source.row_bulk_search_hits);
+			target.row_bulk_search_misses = multiway_memory_saturating_add(target.row_bulk_search_misses, source.row_bulk_search_misses);
+			target.row_bulk_membership_misses = multiway_memory_saturating_add(target.row_bulk_membership_misses, source.row_bulk_membership_misses);
+			target.row_bulk_run_checks = multiway_memory_saturating_add(target.row_bulk_run_checks, source.row_bulk_run_checks);
+			target.row_bulk_range_skips = multiway_memory_saturating_add(target.row_bulk_range_skips, source.row_bulk_range_skips);
+			target.row_bulk_index_opens = multiway_memory_saturating_add(target.row_bulk_index_opens, source.row_bulk_index_opens);
+			target.row_bulk_index_chunk_reads = multiway_memory_saturating_add(target.row_bulk_index_chunk_reads, source.row_bulk_index_chunk_reads);
+			target.row_bulk_index_bytes = multiway_memory_saturating_add(target.row_bulk_index_bytes, source.row_bulk_index_bytes);
+			target.row_bulk_index_key_comparisons = multiway_memory_saturating_add(target.row_bulk_index_key_comparisons, source.row_bulk_index_key_comparisons);
+			target.row_bulk_index_entries_advanced = multiway_memory_saturating_add(target.row_bulk_index_entries_advanced, source.row_bulk_index_entries_advanced);
+			target.row_bulk_data_opens = multiway_memory_saturating_add(target.row_bulk_data_opens, source.row_bulk_data_opens);
+			target.row_bulk_data_reads = multiway_memory_saturating_add(target.row_bulk_data_reads, source.row_bulk_data_reads);
+			target.row_bulk_requested_read_bytes = multiway_memory_saturating_add(target.row_bulk_requested_read_bytes, source.row_bulk_requested_read_bytes);
 		}
 		[[maybe_unused]] std::size_t external_cache_slot(std::uint64_t key, std::size_t capacity) noexcept
 		{

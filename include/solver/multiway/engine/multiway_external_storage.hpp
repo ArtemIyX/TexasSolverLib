@@ -65,6 +65,8 @@ namespace texas::solver::multiway
 		bool profile_row_lookups = false;
 		// Adds per-run index/data operation counters and timers; disabled by default.
 		bool profile_row_lookup_detail = false;
+		// Captures bounded compaction lineage and phase timings; disabled by default.
+		bool profile_compaction_detail = false;
 
 		/** Validates storage limits against the record payload size. */
 		void validate(std::size_t payload_bytes) const;
@@ -77,6 +79,32 @@ namespace texas::solver::multiway
 	{
 		std::uint64_t key = 0U;
 		std::vector<std::uint8_t> payload;
+	};
+#pragma pack(pop)
+
+	/** One successful compaction's bounded lineage and phase measurements. */
+#pragma pack(push, 8)
+	struct MultiwayExternalCompactionDiagnosticEvent
+	{
+		std::uint64_t sequence = 0U;
+		std::uint64_t output_generation = 0U;
+		std::uint64_t input_run_count = 0U;
+		std::uint64_t input_generation_count = 0U;
+		std::uint64_t input_generations_overflow = 0U;
+		std::array<std::uint64_t, 16U> input_generations{};
+		std::uint64_t input_generation_hash = 0U;
+		std::uint64_t input_record_count = 0U;
+		std::uint64_t output_record_count = 0U;
+		std::uint64_t input_data_bytes = 0U;
+		std::uint64_t input_index_bytes = 0U;
+		std::uint64_t accounted_read_bytes = 0U;
+		std::uint64_t output_bytes = 0U;
+		std::uint64_t previous_output_generation = 0U;
+		std::uint64_t includes_previous_output = 0U;
+		std::uint64_t select_inputs_nanoseconds = 0U;
+		std::uint64_t preflight_nanoseconds = 0U;
+		std::uint64_t merge_write_nanoseconds = 0U;
+		std::uint64_t publish_reclaim_nanoseconds = 0U;
 	};
 #pragma pack(pop)
 
@@ -119,6 +147,47 @@ namespace texas::solver::multiway
 		std::uint64_t row_index_search_nanoseconds = 0U;
 		std::uint64_t row_data_open_nanoseconds = 0U;
 		std::uint64_t row_data_read_nanoseconds = 0U;
+		std::uint64_t row_scalar_cache_hits = 0U;
+		std::uint64_t row_scalar_positive_cache_hits = 0U;
+		std::uint64_t row_scalar_negative_cache_hits = 0U;
+		std::uint64_t row_scalar_cache_misses = 0U;
+		std::uint64_t row_scalar_search_hits = 0U;
+		std::uint64_t row_scalar_search_misses = 0U;
+		std::uint64_t row_scalar_membership_misses = 0U;
+		std::array<std::uint64_t, 4U> row_scalar_index_opens_by_size{};
+		std::array<std::uint64_t, 4U> row_scalar_index_reads_by_size{};
+		std::array<std::uint64_t, 4U> row_scalar_range_skips_by_size{};
+		std::array<std::uint64_t, 4U> row_scalar_index_hits_by_size{};
+		std::array<std::uint64_t, 4U> row_scalar_index_misses_by_size{};
+		std::uint64_t row_bulk_lookup_calls = 0U;
+		std::uint64_t row_bulk_lookup_keys = 0U;
+		std::uint64_t row_bulk_cache_hits = 0U;
+		std::uint64_t row_bulk_positive_cache_hits = 0U;
+		std::uint64_t row_bulk_negative_cache_hits = 0U;
+		std::uint64_t row_bulk_cache_misses = 0U;
+		std::uint64_t row_bulk_search_hits = 0U;
+		std::uint64_t row_bulk_search_misses = 0U;
+		std::uint64_t row_bulk_membership_misses = 0U;
+		std::uint64_t row_bulk_run_checks = 0U;
+		std::uint64_t row_bulk_range_skips = 0U;
+		std::uint64_t row_bulk_index_opens = 0U;
+		std::uint64_t row_bulk_index_chunk_reads = 0U;
+		std::uint64_t row_bulk_index_bytes = 0U;
+		std::uint64_t row_bulk_index_key_comparisons = 0U;
+		std::uint64_t row_bulk_index_entries_advanced = 0U;
+		std::uint64_t row_bulk_data_opens = 0U;
+		std::uint64_t row_bulk_data_reads = 0U;
+		std::uint64_t row_bulk_requested_read_bytes = 0U;
+		std::array<std::uint64_t, 4U> row_bulk_range_skips_by_size{};
+		std::array<std::uint64_t, 4U> row_bulk_searched_runs_by_size{};
+		std::array<std::uint64_t, 4U> row_bulk_index_opens_by_size{};
+		std::array<std::uint64_t, 4U> row_bulk_index_reads_by_size{};
+		std::array<std::uint64_t, 4U> row_bulk_search_hits_by_size{};
+		std::array<std::uint64_t, 4U> row_bulk_search_misses_by_size{};
+		std::array<std::uint64_t, 4U> row_bulk_key_comparisons_by_size{};
+		std::array<std::uint64_t, 4U> row_bulk_entries_advanced_by_size{};
+		std::uint64_t compaction_detail_event_sequence = 0U;
+		std::array<MultiwayExternalCompactionDiagnosticEvent, 16U> compaction_detail_events{};
 	};
 #pragma pack(pop)
 

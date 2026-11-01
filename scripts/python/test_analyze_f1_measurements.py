@@ -119,9 +119,19 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
                 "checkpoint_previous_batch_ns": 333,
                 "catalog": {"runs": 3, "lookups": 2, "lookup_ns": 222, "compactions": 1,
                             "compaction_ns": 500, "compaction_read_bytes": 600,
-                            "compaction_written_bytes": 700},
+                            "compaction_written_bytes": 700,
+                            "compaction_detail_event_count": 1,
+                            "compaction_detail_event_history_missing": 0,
+                            "compaction_detail_events": [{"input_generations": [4, 5], "input_record_count": 30,
+                                                          "output_record_count": 25, "accounted_read_bytes": 300,
+                                                          "merge_write_ns": 45}]},
                 "rows": {"runs": 4, "lookups": 12, "disk_reads": 5, "lookup_ns": 3456, "cache_hits": 4,
-                         "cache_misses": 8, "run_checks": 3},
+                         "cache_misses": 8, "run_checks": 3,
+                         "lookup_detail": {"scalar_calls": 12, "scalar_cache_hits": 4,
+                                           "bulk_calls": 2, "bulk_keys": 80,
+                                           "bulk_index_key_comparisons": 200,
+                                           "scalar_size_bins": [{"max_records": 1024, "index_reads": 17}],
+                                           "bulk_size_bins": [{"max_records": 1024, "entries_advanced": 40}]}},
                 "pages": {"lookups": 1, "lookup_ns": 111},
             }) + "\n" + json.dumps({"event": "checkpoint", "workflow_batch": 1,
                                       "checkpoint_ns": 444}) + "\n", encoding="utf-8")
@@ -151,6 +161,14 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
             self.assertEqual(batch["catalog_compaction_ns"], "500")
             self.assertEqual(batch["catalog_compaction_read_bytes"], "600")
             self.assertEqual(batch["catalog_compaction_written_bytes"], "700")
+            self.assertEqual(batch["catalog_compaction_detail_event_count"], "1")
+            compaction_events = json.loads(batch["catalog_compaction_detail_events"])
+            self.assertEqual(compaction_events[0]["input_generations"], [4, 5])
+            self.assertEqual(batch["rows_scalar_calls"], "12")
+            self.assertEqual(batch["rows_bulk_keys"], "80")
+            self.assertEqual(batch["rows_bulk_index_key_comparisons"], "200")
+            self.assertEqual(batch["rows_scalar_size_bin_0_index_reads"], "17")
+            self.assertEqual(batch["rows_bulk_size_bin_0_entries_advanced"], "40")
             self.assertEqual(batch["rows_runs"], "4")
             self.assertEqual(batch["catalog_lookup_ns"], "")
             self.assertEqual(batch["pages_lookup_ns"], "")
@@ -163,8 +181,12 @@ class AnalyzeF1MeasurementsTests(unittest.TestCase):
             self.assertEqual(summary["final_report_checkpoint_wall_nanoseconds"], 777)
             self.assertIn("includes lower-level reads", (root / "summary.md").read_text(encoding="utf-8"))
             self.assertIn("per-run index/data operation counters", (root / "summary.md").read_text(encoding="utf-8"))
-            self.assertTrue(json.loads((root / "summary.json").read_text(encoding="utf-8"))[
-                "external_row_lookup_detail_profile"]["enabled"])
+            summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+            self.assertTrue(summary["external_row_lookup_detail_profile"]["enabled"])
+            self.assertEqual(summary["external_compaction_detail_profile"]["event_count"], 1)
+            self.assertEqual(summary["external_compaction_detail_profile"]["events"][0]["component"], "catalog")
+            self.assertEqual(summary["external_row_lookup_detail_profile"]["scalar_bulk_metrics"][
+                "rows_bulk_keys"]["mean"], 80)
 
     def test_unprofiled_lookup_timing_is_not_exported(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

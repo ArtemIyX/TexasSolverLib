@@ -617,6 +617,7 @@ namespace texas::solver::multiway
 				throw std::invalid_argument("external row/page cache is below the bounded row-index requirement");
 			auto catalog_config = external_component_config(external, "catalog",
 				external.public_catalog_cache_bytes);
+			catalog_config.profile_compaction_detail = external.profile_external_row_lookup_detail;
 			auto row_config = external_component_config(external, "rows",
 				row_index_cache_bytes);
 			row_config.cache_negative_lookups = external.negative_row_cache_enabled;

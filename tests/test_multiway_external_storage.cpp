@@ -277,6 +277,91 @@ TEST_CASE(multiway_external_row_detail_aggregates_cumulative_profile_deltas)
 	EXPECT_EQ(stats.row_requested_read_bytes, profile.requested_bytes);
 }
 
+TEST_CASE(multiway_external_row_lookup_detail_separates_scalar_and_bulk_search_work)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto store_config = config(directory.path());
+	store_config.cache_bytes = 64U * 1024U;
+	store_config.profile_row_lookup_detail = true;
+	MultiwayExternalRecordStore store(store_config, 4U);
+	store.append_batch(1U, 111U, { { 10U, { 10U, 1U, 2U, 3U } }, { 12U, { 12U, 1U, 2U, 3U } } });
+	store.append_batch(2U, 222U, { { 20U, { 20U, 1U, 2U, 3U } }, { 22U, { 22U, 1U, 2U, 3U } } });
+	std::array<std::uint8_t, 4U> payload{};
+	EXPECT_TRUE(store.lookup_detailed(20U, payload.data(), payload.size()));
+	EXPECT_TRUE(store.lookup_detailed(20U, payload.data(), payload.size()));
+	EXPECT_TRUE(!store.lookup_detailed(11U, payload.data(), payload.size()));
+
+	std::vector<std::uint64_t> visited;
+	const auto visitor = [](void* context, std::uint64_t key,
+		const std::uint8_t*, std::size_t) -> bool {
+		static_cast<std::vector<std::uint64_t>*>(context)->push_back(key);
+		return true;
+	};
+	EXPECT_TRUE(store.visit_matching_records({ 10U, 11U, 21U, 22U, 25U }, visitor, &visited));
+	EXPECT_EQ(visited.size(), 2U);
+	EXPECT_EQ(visited[0], 10U);
+	EXPECT_EQ(visited[1], 22U);
+
+	const auto stats = store.stats();
+	EXPECT_EQ(stats.row_lookup_detail_calls, 3U);
+	EXPECT_EQ(stats.row_scalar_cache_hits, 1U);
+	EXPECT_EQ(stats.row_scalar_positive_cache_hits, 1U);
+	EXPECT_EQ(stats.row_scalar_search_hits, 1U);
+	EXPECT_EQ(stats.row_scalar_search_misses, 1U);
+	EXPECT_EQ(stats.row_bulk_lookup_calls, 1U);
+	EXPECT_EQ(stats.row_bulk_lookup_keys, 5U);
+	EXPECT_EQ(stats.row_bulk_cache_hits, 1U);
+	EXPECT_EQ(stats.row_bulk_negative_cache_hits, 1U);
+	EXPECT_EQ(stats.row_bulk_search_hits, 2U);
+	EXPECT_EQ(stats.row_bulk_search_misses, 2U);
+	EXPECT_TRUE(stats.row_scalar_index_opens_by_size[0] > 0U);
+	EXPECT_TRUE(stats.row_scalar_index_reads_by_size[0] > 0U);
+	EXPECT_TRUE(stats.row_bulk_index_opens_by_size[0] > 0U);
+	EXPECT_TRUE(stats.row_bulk_index_reads_by_size[0] > 0U);
+	EXPECT_TRUE(stats.row_bulk_searched_runs_by_size[0] > 0U);
+	EXPECT_TRUE(stats.row_bulk_search_hits_by_size[0] > 0U);
+	EXPECT_TRUE(stats.row_bulk_search_misses_by_size[0] > 0U);
+	EXPECT_TRUE(stats.row_bulk_index_entries_advanced > 0U);
+}
+
+TEST_CASE(multiway_external_compaction_detail_records_input_lineage_and_phases)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto store_config = config(directory.path());
+	store_config.profile_compaction_detail = true;
+	MultiwayExternalRecordStore store(store_config, 4U);
+	store.append_batch(1U, 111U, { { 10U, { 10U, 1U, 2U, 3U } }, { 12U, { 12U, 1U, 2U, 3U } } });
+	store.append_batch(2U, 222U, { { 10U, { 10U, 2U, 2U, 3U } }, { 14U, { 14U, 2U, 2U, 3U } } });
+	store.compact(true);
+	store.append_batch(3U, 333U, { { 14U, { 14U, 3U, 2U, 3U } }, { 16U, { 16U, 3U, 2U, 3U } } });
+	store.compact(true);
+
+	const auto stats = store.stats();
+	EXPECT_EQ(stats.compaction_detail_event_sequence, 2U);
+	const auto& first = stats.compaction_detail_events[0U];
+	const auto& second = stats.compaction_detail_events[1U];
+	EXPECT_EQ(first.input_run_count, 2U);
+	EXPECT_EQ(first.input_generation_count, 2U);
+	EXPECT_EQ(first.input_generations[0U], 1U);
+	EXPECT_EQ(first.input_generations[1U], 2U);
+	EXPECT_EQ(first.input_record_count, 4U);
+	EXPECT_EQ(first.output_record_count, 3U);
+	EXPECT_EQ(first.accounted_read_bytes, 80U);
+	EXPECT_EQ(second.input_generations[0U], first.output_generation);
+	EXPECT_EQ(second.includes_previous_output, 1U);
+	EXPECT_EQ(second.input_record_count, 5U);
+	EXPECT_EQ(second.output_record_count, 4U);
+	EXPECT_EQ(second.input_data_bytes, 60U);
+	EXPECT_EQ(second.input_index_bytes, 40U);
+	EXPECT_EQ(second.accounted_read_bytes, 100U);
+	EXPECT_EQ(second.output_bytes, stats.compaction_written_bytes - first.output_bytes);
+	std::vector<std::uint8_t> payload;
+	EXPECT_TRUE(store.lookup(14U, payload));
+	EXPECT_EQ(payload[1U], 3U);
+}
+
 TEST_CASE(multiway_external_record_store_round_trips_and_recovers_batches)
 {
 	using namespace texas::solver::multiway;
@@ -492,6 +577,8 @@ TEST_CASE(multiway_external_storage_reports_cache_compaction_and_disk_metrics)
 	const auto compacted_stats = store.stats();
 	EXPECT_EQ(compacted_stats.compaction_read_bytes, 80U);
 	EXPECT_EQ(compacted_stats.compaction_written_bytes, 80U);
+	EXPECT_EQ(compacted_stats.compaction_detail_event_sequence, 0U);
+	EXPECT_EQ(compacted_stats.row_bulk_lookup_calls, 0U);
 	const auto usage = store.disk_usage();
 	EXPECT_EQ(usage.live_segment_bytes, 80U);
 	EXPECT_EQ(usage.retained_segment_bytes, 0U);

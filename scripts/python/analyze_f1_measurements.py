@@ -211,12 +211,37 @@ def main() -> int:
                 key = f"{stage}_{suffix}"
                 extra[key] = row.get(key) if row.get("stage_profile_enabled") else None
         for component in ("catalog", "rows", "pages"):
+            component_row = row.get(component) or {}
             for key in ("runs", "lookups", "disk_reads", "cache_hits", "positive_cache_hits", "negative_cache_hits",
                         "cache_misses", "run_checks", "compactions", "compaction_ns",
                         "compaction_read_bytes", "compaction_written_bytes"):
-                extra[f"{component}_{key}"] = (row.get(component) or {}).get(key)
+                extra[f"{component}_{key}"] = component_row.get(key)
             extra[f"{component}_lookup_ns"] = ((row.get(component) or {}).get("lookup_ns")
                                                  if profiled_lookups and component == "rows" else None)
+            extra[f"{component}_compaction_detail_event_count"] = (
+                component_row.get("compaction_detail_event_count") if profiled_lookup_detail else None)
+            extra[f"{component}_compaction_detail_event_history_missing"] = (
+                component_row.get("compaction_detail_event_history_missing") if profiled_lookup_detail else None)
+            events = component_row.get("compaction_detail_events")
+            extra[f"{component}_compaction_detail_events"] = (
+                json.dumps(events, separators=(",", ":")) if profiled_lookup_detail and events is not None else None)
+            lookup_detail = component_row.get("lookup_detail") or {}
+            for key in ("scalar_calls", "scalar_cache_hits", "scalar_positive_cache_hits",
+                        "scalar_negative_cache_hits", "scalar_cache_misses", "scalar_search_hits",
+                        "scalar_search_misses", "scalar_membership_misses", "bulk_calls", "bulk_keys",
+                        "bulk_cache_hits", "bulk_positive_cache_hits", "bulk_negative_cache_hits",
+                        "bulk_cache_misses", "bulk_search_hits", "bulk_search_misses",
+                        "bulk_membership_misses", "bulk_run_checks", "bulk_range_skips",
+                        "bulk_index_opens", "bulk_index_chunk_reads", "bulk_index_bytes",
+                        "bulk_index_key_comparisons", "bulk_index_entries_advanced", "bulk_data_opens",
+                        "bulk_data_reads", "bulk_requested_read_bytes"):
+                extra[f"{component}_{key}"] = lookup_detail.get(key) if profiled_lookup_detail else None
+            for scope in ("scalar", "bulk"):
+                bins = lookup_detail.get(f"{scope}_size_bins", [])
+                for index, bin_row in enumerate(bins if isinstance(bins, list) else []):
+                    for key in ("min_records", "max_records", "run_searches", "index_opens", "index_reads", "range_skips",
+                                "search_hits", "search_misses", "entries_advanced"):
+                        extra[f"{component}_{scope}_size_bin_{index}_{key}"] = bin_row.get(key)
         for key in ("row_lookup_detail_calls", "external_row_index_opens", "external_row_index_reads",
                     "external_row_run_range_skips", "external_row_membership_misses",
                     "external_row_data_opens", "external_row_data_reads",
@@ -247,6 +272,25 @@ def main() -> int:
         "cache_misses", "run_checks", "compactions", "compaction_ns", "compaction_read_bytes",
         "compaction_written_bytes")]
     batch_fields += [f"{component}_lookup_ns" for component in ("catalog", "rows", "pages")]
+    batch_fields += [f"{component}_compaction_detail_event_count" for component in ("catalog", "rows", "pages")]
+    batch_fields += [f"{component}_compaction_detail_event_history_missing" for component in ("catalog", "rows", "pages")]
+    batch_fields += [f"{component}_compaction_detail_events" for component in ("catalog", "rows", "pages")]
+    detail_fields = ("scalar_calls", "scalar_cache_hits", "scalar_positive_cache_hits",
+                     "scalar_negative_cache_hits", "scalar_cache_misses", "scalar_search_hits",
+                     "scalar_search_misses", "scalar_membership_misses", "bulk_calls", "bulk_keys",
+                     "bulk_cache_hits", "bulk_positive_cache_hits", "bulk_negative_cache_hits",
+                     "bulk_cache_misses", "bulk_search_hits", "bulk_search_misses",
+                     "bulk_membership_misses", "bulk_run_checks", "bulk_range_skips", "bulk_index_opens",
+                     "bulk_index_chunk_reads", "bulk_index_bytes", "bulk_index_key_comparisons",
+                     "bulk_index_entries_advanced", "bulk_data_opens", "bulk_data_reads",
+                     "bulk_requested_read_bytes")
+    batch_fields += [f"{component}_{key}" for component in ("catalog", "rows", "pages")
+                     for key in detail_fields]
+    batch_fields += [f"{component}_{scope}_size_bin_{index}_{key}"
+                     for component in ("catalog", "rows", "pages")
+                     for scope in ("scalar", "bulk") for index in range(4)
+                     for key in ("min_records", "max_records", "run_searches", "index_opens", "index_reads", "range_skips",
+                                 "search_hits", "search_misses", "entries_advanced")]
     batch_fields += ["row_lookup_detail_calls", "external_row_index_opens", "external_row_index_reads",
                      "external_row_run_range_skips", "external_row_membership_misses",
                      "external_row_data_opens", "external_row_data_reads",
@@ -297,6 +341,39 @@ def main() -> int:
                        else report.get("discarded_trajectories") if isinstance(report.get("discarded_trajectories"), int) else None)
     attempted_values = [r.get("attempted_trajectories") for r in complete]
     attempted_total = sum(attempted_values) if complete and all(isinstance(v, int) for v in attempted_values) else None
+    compaction_detail_events: list[dict[str, Any]] = []
+    compaction_event_history_missing = 0
+    for row in complete:
+        for component in ("catalog", "rows", "pages"):
+            compaction_event_history_missing += int(row.get(
+                f"{component}_compaction_detail_event_history_missing") or 0)
+            encoded_events = row.get(f"{component}_compaction_detail_events")
+            if not encoded_events:
+                continue
+            try:
+                events = json.loads(encoded_events) if isinstance(encoded_events, str) else encoded_events
+            except json.JSONDecodeError:
+                errors.append(f"batch {row.get('workflow_batch')} has invalid {component} compaction detail JSON")
+                continue
+            if isinstance(events, list):
+                compaction_detail_events.extend({"workflow_batch": row.get("workflow_batch"),
+                                                 "component": component, **event}
+                                                for event in events if isinstance(event, dict))
+    compaction_phase_names = ("select_inputs_ns", "preflight_ns", "merge_write_ns", "publish_reclaim_ns")
+    compaction_phase_nanoseconds = {
+        key: quantiles([float(event[key]) for event in compaction_detail_events
+                        if isinstance(event.get(key), (int, float))])
+        for key in compaction_phase_names}
+    row_lookup_detail_metrics = {}
+    for key in ("rows_scalar_calls", "rows_scalar_cache_hits", "rows_scalar_positive_cache_hits",
+                "rows_scalar_negative_cache_hits", "rows_scalar_cache_misses", "rows_scalar_search_hits",
+                "rows_scalar_search_misses", "rows_bulk_calls", "rows_bulk_keys", "rows_bulk_cache_hits",
+                "rows_bulk_cache_misses", "rows_bulk_search_hits", "rows_bulk_search_misses",
+                "rows_bulk_run_checks", "rows_bulk_range_skips", "rows_bulk_index_chunk_reads",
+                "rows_bulk_index_bytes", "rows_bulk_index_key_comparisons",
+                "rows_bulk_index_entries_advanced", "rows_bulk_data_reads"):
+        row_lookup_detail_metrics[key] = quantiles([float(row[key]) for row in complete
+                                                    if isinstance(row.get(key), (int, float))])
     stop_reason = ended.get("stop_reason", ended.get("reason"))
     stop_class = ended.get("stop_class")
     if not stop_class:
@@ -326,6 +403,7 @@ def main() -> int:
         "external_row_lookup_detail_profile": {"enabled": lookup_detail_enabled,
                                                 "scope": lookup_detail_scope,
                                                 "overhead": lookup_detail_overhead,
+                                                "scalar_bulk_metrics": row_lookup_detail_metrics,
                                                 "metrics": {key: quantiles([float(r[key]) for r in complete
                                                                             if isinstance(r.get(key), (int, float))])
                                                             for key in (
@@ -337,6 +415,11 @@ def main() -> int:
                                                                 "external_row_index_search_nanoseconds",
                                                                 "external_row_data_open_nanoseconds",
                                                                 "external_row_data_read_nanoseconds")}},
+        "external_compaction_detail_profile": {"enabled": lookup_detail_enabled,
+                                               "event_count": len(compaction_detail_events),
+                                               "event_history_missing": compaction_event_history_missing,
+                                               "phase_nanoseconds": compaction_phase_nanoseconds,
+                                               "events": compaction_detail_events},
         "checkpoint_cycle_duration_ms": quantiles([float(r.get("duration_ms")) for r in monitor if r.get("event") == "checkpoint_cycle" and isinstance(r.get("duration_ms"), (int, float))]),
         "disk_space_amplification": quantiles([float(r.get("amplification")) for r in disk_observations if isinstance(r.get("amplification"), (int, float))]),
         "cpu_core_equivalents_sampled_interval": cpu_cores,
@@ -390,7 +473,9 @@ def main() -> int:
     if lookup_detail_enabled is not None:
         lines += ["", "## External row lookup detail", "",
                   f"- Enabled: {lookup_detail_enabled}; scope: {lookup_detail_scope or 'unavailable'}; overhead: {lookup_detail_overhead or 'unavailable'}.",
-                  "- Index/data stage timings are conditional on actual run searches and overlap inclusive row lookup, disk-read, and storage totals. Treat them as diagnostic scopes, not additive wall time."]
+                  "- Scalar and bulk lookup counters are separate. Run-size bins use the fixed record-count bounds recorded in the journal.",
+                  f"- Compaction events captured: {len(compaction_detail_events)}; event histories missing from bounded rings: {compaction_event_history_missing}; phase timing summaries: {compaction_phase_nanoseconds}.",
+                  "- Index/data stage timings overlap inclusive row lookup, disk-read, and storage totals. Compaction stages are diagnostic scopes; do not add them to overlapping wall timers."]
     if tracy_enabled:
         gap = tracy_manifest.get("connection_gap_seconds")
         lines += ["", "## Tracy profile", "",

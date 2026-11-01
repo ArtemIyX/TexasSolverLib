@@ -128,6 +128,7 @@ namespace texas::solver::multiway
 		std::uint64_t maximum_key = 0U;
 		bool has_key_range = false;
 		std::chrono::steady_clock::time_point compaction_started{};
+		MultiwayExternalCompactionDiagnosticEvent diagnostic{};
 		ExternalDiskBudgetSnapshot disk_snapshot{};
 		std::filesystem::path data_path;
 		std::filesystem::path data_temp;
@@ -151,6 +152,21 @@ namespace texas::solver::multiway
 		if (batch_suffix_only ? suffix_count < 2U : runs_.size() < config_.compaction_fan_in)
 			return false;
 		state.compaction_started = std::chrono::steady_clock::now();
+		if (config_.profile_compaction_detail)
+		{
+			state.diagnostic.input_run_count = batch_suffix_only
+				? std::min<std::size_t>(config_.compaction_fan_in, suffix_count)
+				: static_cast<std::size_t>(config_.compaction_fan_in);
+			state.diagnostic.previous_output_generation = 0U;
+			if (stats_.compaction_detail_event_sequence != 0U)
+			{
+				const auto& previous = stats_.compaction_detail_events[
+					(static_cast<std::size_t>(stats_.compaction_detail_event_sequence) - 1U)
+						% stats_.compaction_detail_events.size()];
+				if (previous.sequence == stats_.compaction_detail_event_sequence)
+					state.diagnostic.previous_output_generation = previous.output_generation;
+			}
+		}
 		if (generation_ == std::numeric_limits<std::uint64_t>::max())
 			throw std::overflow_error("external storage generation overflows");
 		if (cleanup_orphans_before)
@@ -159,9 +175,25 @@ namespace texas::solver::multiway
 			? std::min<std::size_t>(config_.compaction_fan_in, suffix_count)
 			: static_cast<std::size_t>(config_.compaction_fan_in);
 		state.input_start = runs_.size() - state.input_count;
+		if (config_.profile_compaction_detail)
+			state.diagnostic.input_generation_hash = texas::core::fingerprint::FNV1A_OFFSET;
 		for (std::size_t index = 0U; index < state.input_count; ++index)
 		{
 			const auto& run = runs_[state.input_start + index];
+			if (config_.profile_compaction_detail)
+			{
+				if (state.diagnostic.input_generation_count < state.diagnostic.input_generations.size())
+					state.diagnostic.input_generations[state.diagnostic.input_generation_count++] = run.generation;
+				else
+					state.diagnostic.input_generations_overflow = 1U;
+				texas::core::fingerprint::append_u64(
+					state.diagnostic.input_generation_hash, run.generation);
+				if (run.generation == state.diagnostic.previous_output_generation
+					&& state.diagnostic.previous_output_generation != 0U)
+					state.diagnostic.includes_previous_output = 1U;
+				state.diagnostic.input_record_count = checked_add(
+					state.diagnostic.input_record_count, run.record_count);
+			}
 			state.total_records = checked_add(state.total_records, run.record_count);
 			state.input_index_bytes = checked_add(state.input_index_bytes,
 				record_bytes(run.record_count, 0U));
@@ -169,6 +201,9 @@ namespace texas::solver::multiway
 				checked_add(record_bytes(run.record_count, payload_bytes_),
 					record_bytes(run.record_count, 0U)));
 		}
+		if (config_.profile_compaction_detail)
+			state.diagnostic.input_generation_hash = texas::core::fingerprint::finish(
+				state.diagnostic.input_generation_hash);
 		const auto next_run_count = checked_add(runs_.size() - state.input_count, 1U);
 		if (next_run_count > (std::numeric_limits<std::uint64_t>::max() - 48U) / 24U)
 			throw std::length_error("external compaction manifest bound overflows");
@@ -409,6 +444,18 @@ namespace texas::solver::multiway
 			static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 				std::chrono::steady_clock::now() - state.compaction_started)
 					.count()));
+		if (config_.profile_compaction_detail)
+		{
+			state.diagnostic.output_generation = state.next_generation;
+			state.diagnostic.output_record_count = state.compacted_count;
+			state.diagnostic.input_data_bytes = record_bytes(state.total_records, payload_bytes_);
+			state.diagnostic.input_index_bytes = state.input_index_bytes;
+			state.diagnostic.accounted_read_bytes = checked_add(state.input_bytes,
+				config_.disk_amplification_limit != 0U ? state.input_index_bytes : 0U);
+			state.diagnostic.output_bytes = checked_add(
+				record_bytes(state.compacted_count, payload_bytes_),
+				record_bytes(state.compacted_count, 0U));
+		}
 	}
 
 	void MultiwayExternalRecordStore::compact_impl(
@@ -418,9 +465,16 @@ namespace texas::solver::multiway
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction");
 		std::lock_guard<std::mutex> lock(mutex_);
 		CompactionState state{};
+		const auto select_started = config_.profile_compaction_detail
+			? std::chrono::steady_clock::now()
+			: std::chrono::steady_clock::time_point{};
 		if (!select_compaction_inputs(base_generation, batch_suffix_only,
 				cleanup_orphans_before, state))
 			return;
+		if (config_.profile_compaction_detail)
+			state.diagnostic.select_inputs_nanoseconds = static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - select_started).count());
 #pragma pack(push, 8)
 		struct CompactionFailureLatch
 		{
@@ -435,15 +489,44 @@ namespace texas::solver::multiway
 #pragma pack(pop)
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction.prepare_merge");
+			const auto phase_started = config_.profile_compaction_detail
+				? std::chrono::steady_clock::now()
+				: std::chrono::steady_clock::time_point{};
 			prepare_compaction_merge(state);
+			if (config_.profile_compaction_detail)
+				state.diagnostic.preflight_nanoseconds = static_cast<std::uint64_t>(
+					std::chrono::duration_cast<std::chrono::nanoseconds>(
+						std::chrono::steady_clock::now() - phase_started).count());
 		}
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction.write_output");
+			const auto phase_started = config_.profile_compaction_detail
+				? std::chrono::steady_clock::now()
+				: std::chrono::steady_clock::time_point{};
 			write_compaction_output(state);
+			if (config_.profile_compaction_detail)
+				state.diagnostic.merge_write_nanoseconds = static_cast<std::uint64_t>(
+					std::chrono::duration_cast<std::chrono::nanoseconds>(
+						std::chrono::steady_clock::now() - phase_started).count());
 		}
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction.publish_and_reclaim");
+			const auto phase_started = config_.profile_compaction_detail
+				? std::chrono::steady_clock::now()
+				: std::chrono::steady_clock::time_point{};
 			publish_compaction_result(retain_input_runs, state);
+			if (config_.profile_compaction_detail)
+			{
+				state.diagnostic.publish_reclaim_nanoseconds = static_cast<std::uint64_t>(
+					std::chrono::duration_cast<std::chrono::nanoseconds>(
+						std::chrono::steady_clock::now() - phase_started).count());
+				state.diagnostic.sequence = multiway_memory_saturating_add(
+					stats_.compaction_detail_event_sequence, 1U);
+				stats_.compaction_detail_event_sequence = state.diagnostic.sequence;
+				stats_.compaction_detail_events[
+					(static_cast<std::size_t>(state.diagnostic.sequence) - 1U)
+						% stats_.compaction_detail_events.size()] = state.diagnostic;
+			}
 		}
 		failure_latch.complete = true;
 	}

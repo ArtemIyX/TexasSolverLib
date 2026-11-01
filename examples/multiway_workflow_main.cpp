@@ -680,6 +680,96 @@ namespace
 		return value >= previous ? value - previous : value;
 	}
 
+	template <std::size_t Count>
+	void write_lookup_size_bins(std::ostream& out, const char* name,
+		const std::array<std::uint64_t, Count>& opens,
+		const std::array<std::uint64_t, Count>& previous_opens,
+		const std::array<std::uint64_t, Count>& searches,
+		const std::array<std::uint64_t, Count>& previous_searches,
+		const std::array<std::uint64_t, Count>& reads,
+		const std::array<std::uint64_t, Count>& previous_reads,
+		const std::array<std::uint64_t, Count>& skips,
+		const std::array<std::uint64_t, Count>& previous_skips,
+		const std::array<std::uint64_t, Count>& hits,
+		const std::array<std::uint64_t, Count>& previous_hits,
+		const std::array<std::uint64_t, Count>& misses,
+		const std::array<std::uint64_t, Count>& previous_misses,
+		const std::array<std::uint64_t, Count>& advanced,
+		const std::array<std::uint64_t, Count>& previous_advanced)
+	{
+		constexpr std::array<std::uint64_t, 4U> kUpperBounds = { 1'024U, 16'384U, 262'144U, 0U };
+		out << ",\"" << name << "\":[";
+		for (std::size_t index = 0U; index < Count; ++index)
+		{
+			if (index != 0U)
+				out << ',';
+			out << "{\"min_records\":" << (index == 0U ? 1U : kUpperBounds[index - 1U] + 1U)
+				<< ",\"max_records\":";
+			if (kUpperBounds[index] == 0U)
+				out << "null";
+			else
+				out << kUpperBounds[index];
+			out << ",\"run_searches\":" << diagnostic_delta(searches[index], previous_searches[index])
+				<< ",\"index_opens\":" << diagnostic_delta(opens[index], previous_opens[index])
+				<< ",\"index_reads\":" << diagnostic_delta(reads[index], previous_reads[index])
+				<< ",\"range_skips\":" << diagnostic_delta(skips[index], previous_skips[index])
+				<< ",\"search_hits\":" << diagnostic_delta(hits[index], previous_hits[index])
+				<< ",\"search_misses\":" << diagnostic_delta(misses[index], previous_misses[index])
+				<< ",\"entries_advanced\":" << diagnostic_delta(advanced[index], previous_advanced[index]) << '}';
+		}
+		out << ']';
+	}
+
+	void write_compaction_diagnostic_events(std::ostream& out,
+		const texas::solver::multiway::MultiwayExternalStorageStats& now,
+		const texas::solver::multiway::MultiwayExternalStorageStats& previous)
+	{
+		const auto delta = diagnostic_delta(now.compaction_detail_event_sequence,
+			previous.compaction_detail_event_sequence);
+		const auto count = std::min<std::uint64_t>(delta, now.compaction_detail_events.size());
+		const auto first = now.compaction_detail_event_sequence - count + 1U;
+		out << ",\"compaction_detail_event_count\":" << delta
+			<< ",\"compaction_detail_event_history_missing\":" << (delta - count)
+			<< ",\"compaction_detail_events\":[";
+		bool first_event = true;
+		for (auto sequence = first; count != 0U && sequence <= now.compaction_detail_event_sequence; ++sequence)
+		{
+			const auto& event = now.compaction_detail_events[
+				(static_cast<std::size_t>(sequence) - 1U) % now.compaction_detail_events.size()];
+			if (event.sequence != sequence)
+				continue;
+			if (!first_event)
+				out << ',';
+			first_event = false;
+			out << "{\"sequence\":" << event.sequence
+				<< ",\"output_generation\":" << event.output_generation
+				<< ",\"input_run_count\":" << event.input_run_count
+				<< ",\"input_generation_count\":" << event.input_generation_count
+				<< ",\"input_generations_overflow\":" << event.input_generations_overflow
+				<< ",\"input_generations\":[";
+			for (std::size_t index = 0U; index < event.input_generation_count; ++index)
+			{
+				if (index != 0U)
+					out << ',';
+				out << event.input_generations[index];
+			}
+			out << "],\"input_generation_hash\":" << event.input_generation_hash
+				<< ",\"input_record_count\":" << event.input_record_count
+				<< ",\"output_record_count\":" << event.output_record_count
+				<< ",\"input_data_bytes\":" << event.input_data_bytes
+				<< ",\"input_index_bytes\":" << event.input_index_bytes
+				<< ",\"accounted_read_bytes\":" << event.accounted_read_bytes
+				<< ",\"output_bytes\":" << event.output_bytes
+				<< ",\"previous_output_generation\":" << event.previous_output_generation
+				<< ",\"includes_previous_output\":" << event.includes_previous_output
+				<< ",\"select_inputs_ns\":" << event.select_inputs_nanoseconds
+				<< ",\"preflight_ns\":" << event.preflight_nanoseconds
+				<< ",\"merge_write_ns\":" << event.merge_write_nanoseconds
+				<< ",\"publish_reclaim_ns\":" << event.publish_reclaim_nanoseconds << '}';
+		}
+		out << ']';
+	}
+
 	void write_component_diagnostics(std::ostream& out,
 		const texas::solver::multiway::MultiwayExternalStorageStats& now,
 		const texas::solver::multiway::MultiwayExternalStorageStats& previous)
@@ -705,7 +795,54 @@ namespace
 			<< ",\"page_cache_evictions\":" << diagnostic_delta(now.page_cache_evictions, previous.page_cache_evictions)
 			<< ",\"run_checks\":" << diagnostic_delta(now.run_checks, previous.run_checks)
 			<< ",\"read_ns\":" << diagnostic_delta(now.read_nanoseconds, previous.read_nanoseconds)
-			<< ",\"lookup_ns\":" << diagnostic_delta(now.lookup_nanoseconds, previous.lookup_nanoseconds) << '}';
+			<< ",\"lookup_ns\":" << diagnostic_delta(now.lookup_nanoseconds, previous.lookup_nanoseconds)
+			<< ",\"lookup_detail\":{";
+		out << "\"scalar_calls\":" << diagnostic_delta(now.row_lookup_detail_calls, previous.row_lookup_detail_calls)
+			<< ",\"scalar_cache_hits\":" << diagnostic_delta(now.row_scalar_cache_hits, previous.row_scalar_cache_hits)
+			<< ",\"scalar_positive_cache_hits\":" << diagnostic_delta(now.row_scalar_positive_cache_hits, previous.row_scalar_positive_cache_hits)
+			<< ",\"scalar_negative_cache_hits\":" << diagnostic_delta(now.row_scalar_negative_cache_hits, previous.row_scalar_negative_cache_hits)
+			<< ",\"scalar_cache_misses\":" << diagnostic_delta(now.row_scalar_cache_misses, previous.row_scalar_cache_misses)
+			<< ",\"scalar_search_hits\":" << diagnostic_delta(now.row_scalar_search_hits, previous.row_scalar_search_hits)
+			<< ",\"scalar_search_misses\":" << diagnostic_delta(now.row_scalar_search_misses, previous.row_scalar_search_misses)
+			<< ",\"scalar_membership_misses\":" << diagnostic_delta(now.row_scalar_membership_misses, previous.row_scalar_membership_misses);
+		write_lookup_size_bins(out, "scalar_size_bins", now.row_scalar_index_opens_by_size,
+			previous.row_scalar_index_opens_by_size, now.row_scalar_index_opens_by_size,
+			previous.row_scalar_index_opens_by_size, now.row_scalar_index_reads_by_size,
+			previous.row_scalar_index_reads_by_size, now.row_scalar_range_skips_by_size,
+			previous.row_scalar_range_skips_by_size, now.row_scalar_index_hits_by_size,
+			previous.row_scalar_index_hits_by_size, now.row_scalar_index_misses_by_size,
+			previous.row_scalar_index_misses_by_size,
+			std::array<std::uint64_t, 4U>{}, std::array<std::uint64_t, 4U>{});
+		out << ",\"bulk_calls\":" << diagnostic_delta(now.row_bulk_lookup_calls, previous.row_bulk_lookup_calls)
+			<< ",\"bulk_keys\":" << diagnostic_delta(now.row_bulk_lookup_keys, previous.row_bulk_lookup_keys)
+			<< ",\"bulk_cache_hits\":" << diagnostic_delta(now.row_bulk_cache_hits, previous.row_bulk_cache_hits)
+			<< ",\"bulk_positive_cache_hits\":" << diagnostic_delta(now.row_bulk_positive_cache_hits, previous.row_bulk_positive_cache_hits)
+			<< ",\"bulk_negative_cache_hits\":" << diagnostic_delta(now.row_bulk_negative_cache_hits, previous.row_bulk_negative_cache_hits)
+			<< ",\"bulk_cache_misses\":" << diagnostic_delta(now.row_bulk_cache_misses, previous.row_bulk_cache_misses)
+			<< ",\"bulk_search_hits\":" << diagnostic_delta(now.row_bulk_search_hits, previous.row_bulk_search_hits)
+			<< ",\"bulk_search_misses\":" << diagnostic_delta(now.row_bulk_search_misses, previous.row_bulk_search_misses)
+			<< ",\"bulk_membership_misses\":" << diagnostic_delta(now.row_bulk_membership_misses, previous.row_bulk_membership_misses)
+			<< ",\"bulk_run_checks\":" << diagnostic_delta(now.row_bulk_run_checks, previous.row_bulk_run_checks)
+			<< ",\"bulk_range_skips\":" << diagnostic_delta(now.row_bulk_range_skips, previous.row_bulk_range_skips)
+			<< ",\"bulk_index_opens\":" << diagnostic_delta(now.row_bulk_index_opens, previous.row_bulk_index_opens)
+			<< ",\"bulk_index_chunk_reads\":" << diagnostic_delta(now.row_bulk_index_chunk_reads, previous.row_bulk_index_chunk_reads)
+			<< ",\"bulk_index_bytes\":" << diagnostic_delta(now.row_bulk_index_bytes, previous.row_bulk_index_bytes)
+			<< ",\"bulk_index_key_comparisons\":" << diagnostic_delta(now.row_bulk_index_key_comparisons, previous.row_bulk_index_key_comparisons)
+			<< ",\"bulk_index_entries_advanced\":" << diagnostic_delta(now.row_bulk_index_entries_advanced, previous.row_bulk_index_entries_advanced)
+			<< ",\"bulk_data_opens\":" << diagnostic_delta(now.row_bulk_data_opens, previous.row_bulk_data_opens)
+			<< ",\"bulk_data_reads\":" << diagnostic_delta(now.row_bulk_data_reads, previous.row_bulk_data_reads)
+			<< ",\"bulk_requested_read_bytes\":" << diagnostic_delta(now.row_bulk_requested_read_bytes, previous.row_bulk_requested_read_bytes);
+		write_lookup_size_bins(out, "bulk_size_bins", now.row_bulk_index_opens_by_size,
+			previous.row_bulk_index_opens_by_size, now.row_bulk_searched_runs_by_size,
+			previous.row_bulk_searched_runs_by_size, now.row_bulk_index_reads_by_size,
+			previous.row_bulk_index_reads_by_size, now.row_bulk_range_skips_by_size,
+			previous.row_bulk_range_skips_by_size, now.row_bulk_search_hits_by_size,
+			previous.row_bulk_search_hits_by_size, now.row_bulk_search_misses_by_size,
+			previous.row_bulk_search_misses_by_size,
+			now.row_bulk_entries_advanced_by_size, previous.row_bulk_entries_advanced_by_size);
+		out << "}";
+		write_compaction_diagnostic_events(out, now, previous);
+		out << '}';
 	}
 
 	void write_batch_profile_stage(std::ostream& out, const char* name,
@@ -1475,8 +1612,8 @@ namespace
 				<< (diagnostic.profile_external_row_lookup_detail ? "true" : "false")
 				<< ",\"external_row_lookup_profile_scope\":\"rows record-store lookup inclusive of cache and run search, excluding mutex wait\""
 				<< ",\"external_row_lookup_profile_overhead\":\"one steady-clock interval per row-store lookup; diagnostic runs only\""
-				<< ",\"external_row_lookup_detail_scope\":\"row-store cache-miss lookup internals; per-run index open, binary search, data open and data read timers; excludes cache-hit work and mutex wait\""
-				<< ",\"external_row_lookup_detail_overhead\":\"two steady-clock reads per timed per-run index/data operation plus diagnostic counters; diagnostic runs only\""
+				<< ",\"external_row_lookup_detail_scope\":\"opt-in scalar and bulk row-store cache/search composition with run-size bins, plus bounded catalog compaction input lineage, accounted bytes, and phase timings; excludes mutex wait\""
+				<< ",\"external_row_lookup_detail_overhead\":\"row lookup counter updates, two steady-clock reads per scalar index/data operation, and four phase intervals per catalog compaction with a fixed 16-event history; diagnostic runs only\""
 				<< ",\"storage_generation\":" << diagnostic.previous.training_generation
 				<< ",\"store_committed_batch\":" << diagnostic.previous.committed_batch << '}';
 			diagnostic_journal->append(out.str());

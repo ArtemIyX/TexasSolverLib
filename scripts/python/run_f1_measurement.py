@@ -393,8 +393,8 @@ def main() -> int:
                     "external_row_lookup_profile_scope": "per row-index ExternalRecordStore lookup under the store lock; includes cache/filter/index/run/read work, excludes mutex wait, and overlaps lower-level read timers",
                     "external_row_lookup_profile_overhead": "disabled by default; enabled mode adds steady_clock reads around every row-presence store lookup and can materially perturb lookup-heavy timings",
                     "profile_external_row_lookup_detail": args.profile_external_row_lookup_detail,
-                    "external_row_lookup_detail_profile_scope": "row-store cache-miss lookup internals; per-run index open, binary search, data open and data read timers; excludes cache-hit work and mutex wait",
-                    "external_row_lookup_detail_profile_overhead": "disabled by default; enabled mode adds diagnostic counters and two steady_clock reads per timed per-run index/data operation; use diagnostic runs only",
+                    "external_row_lookup_detail_profile_scope": "opt-in scalar and bulk row-store cache/search composition with run-size bins, plus bounded catalog compaction input lineage, accounted bytes, and phase timings; excludes mutex wait",
+                    "external_row_lookup_detail_profile_overhead": "disabled by default; enabled mode adds row lookup counter updates, two steady_clock reads per scalar index/data operation, and four phase intervals per catalog compaction with a fixed 16-event history; use diagnostic runs only",
                     "negative_row_cache_enabled": args.negative_row_cache == "on"}, "input_hashing": "completed before trainer launch; may warm the OS file cache",
                 "total_physical_memory_bytes": physical_memory_total()}
     if args.tracy:

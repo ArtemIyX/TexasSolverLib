@@ -1,5 +1,42 @@
 # Pluribus Roadmap Progress Log
 
+## F1 checkpoint growth diagnostic instrumentation and measurement
+
+**Status:** Complete
+**Completed:** 2026-11-01
+
+- Added opt-in scalar and bulk row lookup counters by run-size bin, plus bounded catalog compaction lineage and phase timing. Added focused correctness coverage and analyzer output. The instrumentation does not change checkpoint formats, cache/capacity settings, or hard gates.
+- Ran the fresh-ID diagnostic `f1_measurement_growth_diag_20261101_212600`; it completed 12,000 accepted trajectories and stopped at the existing P99 gate. The evidence supports prototype candidates for large-run index search and tiered catalog compaction. No optimization was implemented.
+
+### Files
+
+- `docs/f1_fast_measurement.md`
+- `docs/plans/f1_checkpoint_growth_investigation.md`
+- `docs/PLURIBUS_LOG.md`
+- `examples/multiway_workflow_main.cpp`
+- `include/solver/multiway/engine/multiway_external_storage.hpp`
+- `scripts/python/analyze_f1_measurements.py`
+- `scripts/python/run_f1_measurement.py`
+- `scripts/python/test_analyze_f1_measurements.py`
+- `src/solver/multiway/engine/multiway_external_compaction.cpp`
+- `src/solver/multiway/engine/multiway_external_record_store.cpp`
+- `src/solver/multiway/engine/multiway_external_storage_detail.hpp`
+- `src/solver/multiway/engine/multiway_solver.cpp`
+- `tests/test_multiway_external_storage.cpp`
+
+### Validation
+
+- Configured `build-f1` with the documented measurement options.
+- Built `texas_multiway_train` and the four focused test targets successfully.
+- Focused CTest: 4/4 passed.
+- `test_analyze_f1_measurements.py`: 3 tests passed; `test_run_f1_measurement.py`: 2 tests passed.
+- Bounded diagnostic stopped after 12 batches at `third P99 cohort lower bound increased`; no gate was changed.
+- `git diff --check` passed. MSVC reported ignored `-O3` and missing PDB warnings; build succeeded.
+
+### Limitations
+
+- The short run is not a 50K qualification. Historical per-compaction manifests are unavailable, and instrumented timings overlap broader scopes. Accounted compaction bytes are not physical device traffic. Candidate prototypes and profile-off ABBA validation remain future work.
+
 ## F1 row-detail configuration test fixture
 
 **Status:** Fixed; static review only
