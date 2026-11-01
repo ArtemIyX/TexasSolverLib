@@ -101,31 +101,39 @@ namespace texas::solver::multiway
 		std::uint64_t workflow_identity_hash,
 		std::uint64_t storage_identity_hash) const
 	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external");
 		if (coordinator_->limits().storage_backend != MultiwaySolverLimits::StorageBackend::ExternalCompactInt32 || workflow_identity_hash == 0U || storage_identity_hash == 0U)
 			throw std::invalid_argument("external checkpoint requires the external backend and verified identities");
 		trainer_detail::MultiwayDurationRecorder checkpoint_duration(status_.checkpoint_wall_nanoseconds);
-		const auto process_memory = working_set_monitor_.observer == nullptr
-			? capture_multiway_process_memory_snapshot()
-			: working_set_monitor_.observer(working_set_monitor_.observer_context);
-		status_.working_set_gate = evaluate_multiway_working_set_runtime(
-			process_memory, working_set_monitor_.gate);
-		if (status_.working_set_gate.blocked())
-			throw std::runtime_error(std::string("external checkpoint process gate rejected: ") + status_.working_set_gate.rejected_category);
-		const auto system_memory = working_set_monitor_.system_memory_observer == nullptr
-			? capture_multiway_system_memory_snapshot()
-			: working_set_monitor_.system_memory_observer(
-				  working_set_monitor_.system_memory_observer_context);
-		status_.system_memory_guard = evaluate_multiway_system_memory_guard(
-			system_memory, working_set_monitor_.system_memory_guard);
-		if (status_.system_memory_guard.blocked())
-			throw std::runtime_error(std::string("external checkpoint system memory gate rejected: ") + status_.system_memory_guard.rejected_category);
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external.memory_gates");
+			const auto process_memory = working_set_monitor_.observer == nullptr
+				? capture_multiway_process_memory_snapshot()
+				: working_set_monitor_.observer(working_set_monitor_.observer_context);
+			status_.working_set_gate = evaluate_multiway_working_set_runtime(
+				process_memory, working_set_monitor_.gate);
+			if (status_.working_set_gate.blocked())
+				throw std::runtime_error(std::string("external checkpoint process gate rejected: ") + status_.working_set_gate.rejected_category);
+			const auto system_memory = working_set_monitor_.system_memory_observer == nullptr
+				? capture_multiway_system_memory_snapshot()
+				: working_set_monitor_.system_memory_observer(
+					  working_set_monitor_.system_memory_observer_context);
+			status_.system_memory_guard = evaluate_multiway_system_memory_guard(
+				system_memory, working_set_monitor_.system_memory_guard);
+			if (status_.system_memory_guard.blocked())
+				throw std::runtime_error(std::string("external checkpoint system memory gate rejected: ") + status_.system_memory_guard.rejected_category);
+		}
 		auto lease = coordinator_->acquire_checkpoint_lease();
 		if (lease.external_storage() == nullptr)
 			throw std::logic_error("external checkpoint lease has no external storage");
 		const auto& external = coordinator_->limits().external_storage;
-		auto manifest = make_multiway_external_checkpoint_manifest(
-			external.directory, identity_.combined_hash, workflow_identity_hash,
-			storage_identity_hash, schedule_.identity(), status_.trajectories);
+		MultiwayExternalCheckpointManifest manifest;
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external.prepare_manifest");
+			manifest = make_multiway_external_checkpoint_manifest(
+				external.directory, identity_.combined_hash, workflow_identity_hash,
+				storage_identity_hash, schedule_.identity(), status_.trajectories);
+		}
 		manifest.completed_batches = status_.batches;
 		manifest.pruned_negative_regrets = status_.pruned_negative_regrets;
 		manifest.late_window_start_batch = status_.late_window_start_batch;
@@ -141,9 +149,12 @@ namespace texas::solver::multiway
 		manifest.discounting_enabled = schedule_.discount_regrets ? 1U : 0U;
 		manifest.negative_regret_pruning_enabled = schedule_.prune_negative_regrets ? 1U : 0U;
 		manifest.late_window_baseline = late_window_baseline_;
-		save_multiway_external_checkpoint_manifest(
-			path, external.directory, manifest, external.synchronous_durability, {},
-			external.disk_reserve_bytes);
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external.publish_manifest");
+			save_multiway_external_checkpoint_manifest(
+				path, external.directory, manifest, external.synchronous_durability, {},
+				external.disk_reserve_bytes);
+		}
 		return manifest;
 	}
 

@@ -1,4 +1,5 @@
 #include "multiway_external_storage_detail.hpp"
+#include "util/tracy.hpp"
 
 namespace texas::solver::multiway
 {
@@ -414,6 +415,7 @@ namespace texas::solver::multiway
 		bool retain_input_runs, std::uint64_t base_generation, bool batch_suffix_only,
 		bool cleanup_orphans_before)
 	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction");
 		std::lock_guard<std::mutex> lock(mutex_);
 		CompactionState state{};
 		if (!select_compaction_inputs(base_generation, batch_suffix_only,
@@ -431,9 +433,18 @@ namespace texas::solver::multiway
 			}
 		} failure_latch{ failed_ };
 #pragma pack(pop)
-		prepare_compaction_merge(state);
-		write_compaction_output(state);
-		publish_compaction_result(retain_input_runs, state);
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction.prepare_merge");
+			prepare_compaction_merge(state);
+		}
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction.write_output");
+			write_compaction_output(state);
+		}
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.compaction.publish_and_reclaim");
+			publish_compaction_result(retain_input_runs, state);
+		}
 		failure_latch.complete = true;
 	}
 

@@ -1,4 +1,5 @@
 #include "multiway_external_storage_detail.hpp"
+#include "util/tracy.hpp"
 
 namespace texas::solver::multiway
 {
@@ -148,15 +149,23 @@ namespace texas::solver::multiway
 
 	void MultiwayExternalTrainingStorage::compact_components()
 	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.compact_components");
 		if (batch_number_ == 0U || page_batch_open_)
 			throw std::logic_error("external training compaction requires a clean pre-page batch boundary");
 		if (catalog_config_.disk_amplification_limit != 0U)
 		{
-			catalog_->compact_batch_runs(batch_base_generations_[0]);
-			compact_->compact_batch_runs(batch_base_generations_[1], batch_base_generations_[2]);
+			{
+				TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.compact_catalog");
+				catalog_->compact_batch_runs(batch_base_generations_[0]);
+			}
+			{
+				TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.compact_rows_pages");
+				compact_->compact_batch_runs(batch_base_generations_[1], batch_base_generations_[2]);
+			}
 		}
 		else
 		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.compact_all_components");
 			catalog_->compact(true);
 			compact_->compact(true);
 		}
@@ -166,15 +175,25 @@ namespace texas::solver::multiway
 		std::uint64_t merge_fingerprint, std::uint64_t row_count,
 		std::uint64_t logical_value_count)
 	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.commit_batch");
 		const auto commit_started = std::chrono::steady_clock::now();
 		if (batch_number_ == 0U || !page_batch_open_ || merge_fingerprint == 0U)
 			throw std::logic_error("external training batch is not ready to commit");
-		compact_->set_merge_fingerprint(merge_fingerprint);
-		compact_->commit_batch();
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.commit_rows_pages");
+			compact_->set_merge_fingerprint(merge_fingerprint);
+			compact_->commit_batch();
+		}
 		if (catalog_config_.disk_amplification_limit != 0U)
 		{
-			catalog_->compact_batch_runs(batch_base_generations_[0]);
-			compact_->compact_batch_runs(batch_base_generations_[1], batch_base_generations_[2]);
+			{
+				TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.compact_catalog");
+				catalog_->compact_batch_runs(batch_base_generations_[0]);
+			}
+			{
+				TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.compact_rows_pages");
+				compact_->compact_batch_runs(batch_base_generations_[1], batch_base_generations_[2]);
+			}
 		}
 		if (catalog_config_.disk_amplification_limit != 0U)
 		{
@@ -206,13 +225,17 @@ namespace texas::solver::multiway
 		next.page_count = compact_->next_page_id() - 1U;
 		next.logical_value_count = logical_value_count;
 		next.content_hash = content_hash();
-		transaction_.commit_batch(next);
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.publish_generation");
+			transaction_.commit_batch(next);
+		}
 		aggregate_commit_nanoseconds_ = multiway_memory_saturating_add(
 			aggregate_commit_nanoseconds_, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - commit_started).count()));
 		batch_number_ = 0U;
 		page_batch_open_ = false;
 		if (catalog_config_.disk_amplification_limit != 0U)
 		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.reclaim_orphans");
 			catalog_->reclaim_orphans();
 			compact_->reclaim_orphans();
 		}

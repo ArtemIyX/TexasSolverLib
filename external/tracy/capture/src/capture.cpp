@@ -118,6 +118,7 @@ int main( int argc, char** argv )
     int result = WaitForConnection( worker );
     if( result != 0 ) return result;
     printf( "\nTimer resolution: %s\n", tracy::TimeToString( worker.GetResolution() ) );
+    fflush( stdout );
 
 #ifdef _WIN32
     signal( SIGINT, SigInt );

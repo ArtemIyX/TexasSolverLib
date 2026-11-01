@@ -1,5 +1,131 @@
 # Pluribus Roadmap Progress Log
 
+## F1 Tracy connection marker buffering
+
+**Status:** Fixed; static review only
+**Completed:** 2026-10-31
+
+- The capture tool's `Timer resolution` line is buffered when stdout is piped. The monitor timestamped the line only when capture exited, mistaking the observation time for the connection time and stopping the trainer at 30 seconds.
+- Flush the capture tool's stdout immediately after printing its successful connection marker. Extend its bounded timeout to 60 seconds and record the configured timeout in the manifest.
+- Updated the measurement guide to match the connection window.
+
+### Files
+
+- `scripts/python/run_f1_measurement.py`
+- `external/tracy/capture/src/capture.cpp`
+- `docs/f1_fast_measurement.md`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Inspected retained stdout, stderr, manifest, monitor, and Tracy logs; the capture reports 29.58 seconds of capture time but the marker was only observed at process shutdown.
+- Static diff review only; no measurement or tests were run.
+
+### Limitations
+
+- The capture flush and updated timeout have not been runtime validated. Rebuild `tracy-capture` before the next Tracy run.
+
+## Optional Tracy profiling for F1 external training
+
+**Status:** Implemented; static review only
+**Completed:** 2026-10-31
+
+- Added bounded optional Tracy capture and zone CSV export to the Python F1 measurement workflow.
+- Added coarse zones for external storage commit, compaction, and checkpoint phases. Tracy sampling, callstacks, and allocation events remain disabled.
+- Documented the separate trainer and Tracy tool builds and the bounded profiling command.
+
+### Files
+
+- `scripts/python/run_f1_measurement.py`
+- `scripts/python/analyze_f1_measurements.py`
+- `src/solver/multiway/blueprint/multiway_blueprint_checkpoint.cpp`
+- `src/solver/multiway/engine/multiway_external_checkpoint.cpp`
+- `src/solver/multiway/engine/multiway_external_compaction.cpp`
+- `src/solver/multiway/engine/multiway_external_training_storage.cpp`
+- `docs/f1_fast_measurement.md`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Static diff review only; no configure, build, tests, solver, Tracy capture, or measurement scripts were run.
+
+### Limitations
+
+- The Tracy build and capture/export workflow have not been runtime validated.
+- Profiling adds overhead, so zone breakdowns are useful for locating expensive phases while raw throughput should be compared using the ordinary binary.
+- The trace stays in the local results directory and is excluded from the compact AI handoff.
+
+## F1 measurement compaction scan race
+
+**Status:** Complete
+**Completed:** 2026-10-31
+
+- Retry transient missing storage segment files while compaction changes the live manifests, up to the existing bounded scan window.
+- Preserve a hard stop if disk telemetry remains unavailable after retries.
+
+### Files
+
+- `scripts/python/run_f1_measurement.py`
+- `docs/f1_fast_measurement.md`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Static diff review only; no measurement or tests were run.
+
+### Limitations
+
+- A persistent missing segment or other disk telemetry error still stops the measurement.
+
+## Bounded F1 measurement batch cap
+
+**Status:** Complete
+**Completed:** 2026-10-31
+
+- Raised the selectable diagnostic batch cap to 49 while keeping the default at eight and the hard deadline at 600 seconds.
+- Capped runs below the 50-batch profile target to avoid silently turning a measurement into a full qualification run.
+
+### Files
+
+- `scripts/python/run_f1_measurement.py`
+- `docs/f1_fast_measurement.md`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- Static diff review only; no measurement or tests were run.
+
+### Limitations
+
+- A selected batch cap remains an upper bound; the deadline or existing hard gates may stop earlier.
+
+## Cross-platform bounded F1 measurement workflow
+
+**Status:** Complete
+**Completed:** 2026-10-31
+
+- Added a Python-only measurement orchestrator with a launch-relative deadline, owned-process shutdown, background stable-store scanner, and existing P99/memory/disk/manifest gates.
+- Added timestamped process resource collection, offline summaries, and a compact handoff zip. Legacy qualification scripts remain unchanged.
+
+### Files
+
+- `scripts/python/run_f1_measurement.py` (replaces the initial PowerShell measurement entry point)
+- `scripts/python/analyze_f1_measurements.py`
+- `docs/f1_fast_measurement.md`
+- `docs/PLURIBUS_LOG.md`
+
+### Validation
+
+- `full_build.py`: PASS, including all CTest tests.
+- Python syntax compilation and offline reanalysis: PASS.
+- Bounded Python measurement: deadline stop at 180 seconds; two completed batches and one cycle; handoff generated.
+
+### Limitations
+
+- Existing binary journal lacks accepted/attempted/discarded per-batch counts, batch start/end, startup timing, exclusive phases, and external checkpoint subphases. No C++ instrumentation or Tracy integration was added.
+- Physical-device counters are not collected. Linux process private commit uses VmData as a proxy.
+- The three-minute run completed only two batches and cannot establish the 50K trend or qualification.
+
 ## Multiway compact regret pruning SIMD
 
 **Status:** Complete

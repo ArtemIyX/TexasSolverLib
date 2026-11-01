@@ -1,4 +1,5 @@
 #include "multiway_external_checkpoint_detail.hpp"
+#include "util/tracy.hpp"
 
 namespace texas::solver::multiway
 {
@@ -164,6 +165,7 @@ namespace texas::solver::multiway
 		MultiwayExternalCheckpointWriteOptions options,
 		std::uint64_t disk_reserve_bytes)
 	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external_manifest");
 		const auto& generation = manifest.generation;
 		MultiwayExternalGenerationManifest current_generation{};
 		if (path.empty() || external_storage_directory.empty() || !load_multiway_external_generation(external_storage_directory, current_generation))
@@ -171,72 +173,81 @@ namespace texas::solver::multiway
 		std::array<std::uint64_t, 3U> component_generations{};
 		std::array<std::uint32_t, 3U> component_payload_bytes{};
 		std::array<std::uint64_t, 3U> component_last_batch_numbers{};
-		const auto segment_references = load_checkpoint_segment_references(
-			external_storage_directory, &component_generations,
-			&component_payload_bytes, &component_last_batch_numbers);
+		std::array<std::vector<MultiwayExternalCheckpointManifest::SegmentReference>, 3U> segment_references;
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external_manifest.load_segments");
+			segment_references = load_checkpoint_segment_references(
+				external_storage_directory, &component_generations,
+				&component_payload_bytes, &component_last_batch_numbers);
+		}
 		if (
 			manifest.backend_schema != MULTIWAY_EXTERNAL_NODE_RECORD_SCHEMA || manifest.model_identity_hash == 0U || manifest.workflow_identity_hash == 0U || manifest.storage_identity_hash == 0U || manifest.schedule_hash == 0U || manifest.completed_batches >= generation.committed_batch_number || manifest.completed_trajectories < manifest.completed_batches || generation.generation == 0U || generation.committed_batch_number == 0U || manifest.wal_generation != generation.committed_batch_number || manifest.wal_committed_offset != 0U || generation.merge_fingerprint == 0U || generation.generation != current_generation.generation || generation.committed_batch_number != current_generation.committed_batch_number || generation.merge_fingerprint != current_generation.merge_fingerprint || generation.catalog_generation != current_generation.catalog_generation || generation.public_state_count != current_generation.public_state_count || generation.row_generation != current_generation.row_generation || generation.row_count != current_generation.row_count || generation.page_generation != current_generation.page_generation || generation.page_count != current_generation.page_count || generation.logical_value_count != current_generation.logical_value_count || generation.content_hash != current_generation.content_hash || component_generations != std::array<std::uint64_t, 3U>{ generation.catalog_generation, generation.row_generation, generation.page_generation } || manifest.linear_iteration_weighting > 1U || manifest.discounting_enabled > 1U || manifest.negative_regret_pruning_enabled > 1U || std::any_of(manifest.late_window_baseline.begin(), manifest.late_window_baseline.end(), [](double value) { return !std::isfinite(value); }) || ((generation.row_count == 0U) != (generation.logical_value_count == 0U)))
 			throw std::invalid_argument("external checkpoint manifest identity is invalid");
-		std::vector<std::uint8_t> bytes{ 'T', 'X', 'M', 'W', 'C', 'P', '6', '1' };
-		append_u32(bytes, MULTIWAY_EXTERNAL_CHECKPOINT_SCHEMA);
-		append_u32(bytes, manifest.backend_schema);
-		append_u64(bytes, manifest.model_identity_hash);
-		append_u64(bytes, manifest.workflow_identity_hash);
-		append_u64(bytes, manifest.storage_identity_hash);
-		append_u64(bytes, manifest.schedule_hash);
-		append_u64(bytes, manifest.completed_trajectories);
-		append_u64(bytes, generation.committed_batch_number);
-		append_u64(bytes, 0U);
-		append_u64(bytes, generation.generation);
-		append_u64(bytes, generation.committed_batch_number);
-		append_u64(bytes, generation.merge_fingerprint);
-		append_u64(bytes, generation.catalog_generation);
-		append_u64(bytes, generation.public_state_count);
-		append_u64(bytes, generation.row_generation);
-		append_u64(bytes, generation.row_count);
-		append_u64(bytes, generation.page_generation);
-		append_u64(bytes, generation.page_count);
-		append_u64(bytes, generation.logical_value_count);
-		append_u64(bytes, generation.content_hash);
-		for (std::size_t component = 0U; component < component_generations.size(); ++component)
+		std::vector<std::uint8_t> bytes;
 		{
-			append_u32(bytes, component_payload_bytes[component]);
-			append_u64(bytes, component_last_batch_numbers[component]);
-		}
-		for (const auto& component : segment_references)
-		{
-			append_u64(bytes, component.size());
-			for (const auto& segment : component)
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external_manifest.serialize");
+			bytes = { 'T', 'X', 'M', 'W', 'C', 'P', '6', '1' };
+			append_u32(bytes, MULTIWAY_EXTERNAL_CHECKPOINT_SCHEMA);
+			append_u32(bytes, manifest.backend_schema);
+			append_u64(bytes, manifest.model_identity_hash);
+			append_u64(bytes, manifest.workflow_identity_hash);
+			append_u64(bytes, manifest.storage_identity_hash);
+			append_u64(bytes, manifest.schedule_hash);
+			append_u64(bytes, manifest.completed_trajectories);
+			append_u64(bytes, generation.committed_batch_number);
+			append_u64(bytes, 0U);
+			append_u64(bytes, generation.generation);
+			append_u64(bytes, generation.committed_batch_number);
+			append_u64(bytes, generation.merge_fingerprint);
+			append_u64(bytes, generation.catalog_generation);
+			append_u64(bytes, generation.public_state_count);
+			append_u64(bytes, generation.row_generation);
+			append_u64(bytes, generation.row_count);
+			append_u64(bytes, generation.page_generation);
+			append_u64(bytes, generation.page_count);
+			append_u64(bytes, generation.logical_value_count);
+			append_u64(bytes, generation.content_hash);
+			for (std::size_t component = 0U; component < component_generations.size(); ++component)
 			{
-				append_u64(bytes, segment.generation);
-				append_u64(bytes, segment.record_count);
-				append_u64(bytes, segment.content_hash);
+				append_u32(bytes, component_payload_bytes[component]);
+				append_u64(bytes, component_last_batch_numbers[component]);
 			}
+			for (const auto& component : segment_references)
+			{
+				append_u64(bytes, component.size());
+				for (const auto& segment : component)
+				{
+					append_u64(bytes, segment.generation);
+					append_u64(bytes, segment.record_count);
+					append_u64(bytes, segment.content_hash);
+				}
+			}
+			append_u32(bytes, kCheckpointTrainingExtensionMagic);
+			append_u32(bytes, 1U);
+			append_u64(bytes, manifest.completed_batches);
+			append_u64(bytes, manifest.pruned_negative_regrets);
+			append_u64(bytes, manifest.late_window_start_batch);
+			append_u64(bytes, manifest.terminal_visits);
+			append_u64(bytes, manifest.leaf_visits);
+			append_u64(bytes, manifest.missing_lookup_requests);
+			append_u64(bytes, manifest.preflop_rows);
+			append_u64(bytes, manifest.flop_rows);
+			append_u64(bytes, manifest.turn_rows);
+			append_u64(bytes, manifest.river_rows);
+			for (const auto visits : manifest.street_visits)
+				append_u64(bytes, visits);
+			append_u32(bytes, static_cast<std::uint32_t>(manifest.linear_iteration_weighting) | (static_cast<std::uint32_t>(manifest.discounting_enabled) << 8U) | (static_cast<std::uint32_t>(manifest.negative_regret_pruning_enabled) << 16U));
+			append_u64(bytes, manifest.late_window_baseline.size());
+			for (const auto value : manifest.late_window_baseline)
+				append_f64(bytes, value);
+			auto checksum = kHashOffset;
+			for (const auto byte : bytes)
+				texas::core::fingerprint::append_u8(checksum, byte);
+			append_u64(bytes, texas::core::fingerprint::finish(checksum));
 		}
-		append_u32(bytes, kCheckpointTrainingExtensionMagic);
-		append_u32(bytes, 1U);
-		append_u64(bytes, manifest.completed_batches);
-		append_u64(bytes, manifest.pruned_negative_regrets);
-		append_u64(bytes, manifest.late_window_start_batch);
-		append_u64(bytes, manifest.terminal_visits);
-		append_u64(bytes, manifest.leaf_visits);
-		append_u64(bytes, manifest.missing_lookup_requests);
-		append_u64(bytes, manifest.preflop_rows);
-		append_u64(bytes, manifest.flop_rows);
-		append_u64(bytes, manifest.turn_rows);
-		append_u64(bytes, manifest.river_rows);
-		for (const auto visits : manifest.street_visits)
-			append_u64(bytes, visits);
-		append_u32(bytes, static_cast<std::uint32_t>(manifest.linear_iteration_weighting) | (static_cast<std::uint32_t>(manifest.discounting_enabled) << 8U) | (static_cast<std::uint32_t>(manifest.negative_regret_pruning_enabled) << 16U));
-		append_u64(bytes, manifest.late_window_baseline.size());
-		for (const auto value : manifest.late_window_baseline)
-			append_f64(bytes, value);
-		auto checksum = kHashOffset;
-		for (const auto byte : bytes)
-			texas::core::fingerprint::append_u8(checksum, byte);
-		append_u64(bytes, texas::core::fingerprint::finish(checksum));
 		if (disk_reserve_bytes != 0U)
 		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external_manifest.disk_preflight");
 			if (bytes.size() > (std::numeric_limits<std::uint64_t>::max() - disk_reserve_bytes) / 2U)
 				throw std::length_error("external checkpoint disk requirement overflows");
 			const auto required = disk_reserve_bytes + 2U * static_cast<std::uint64_t>(bytes.size());
@@ -254,14 +265,17 @@ namespace texas::solver::multiway
 				throw std::runtime_error("external checkpoint destination disk preflight rejected");
 		}
 		const auto pin_id = checkpoint_pin_id(path, manifest.storage_identity_hash);
-		for (std::size_t component = 0U; component < segment_references.size(); ++component)
 		{
-			const auto component_directory = external_storage_directory / kComponentNames[component];
-			const auto pin_path = checkpoint_pin_path(component_directory, pin_id);
-			auto references_to_pin = segment_references[component];
-			if (std::filesystem::exists(pin_path))
-				references_to_pin = merge_checkpoint_pins(read_checkpoint_pin(pin_path), references_to_pin);
-			write_checkpoint_pin(component_directory, pin_id, references_to_pin, synchronous_durability);
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external_manifest.pin_segments");
+			for (std::size_t component = 0U; component < segment_references.size(); ++component)
+			{
+				const auto component_directory = external_storage_directory / kComponentNames[component];
+				const auto pin_path = checkpoint_pin_path(component_directory, pin_id);
+				auto references_to_pin = segment_references[component];
+				if (std::filesystem::exists(pin_path))
+					references_to_pin = merge_checkpoint_pins(read_checkpoint_pin(pin_path), references_to_pin);
+				write_checkpoint_pin(component_directory, pin_id, references_to_pin, synchronous_durability);
+			}
 		}
 		const auto temporary = std::filesystem::path(path.string() + ".tmp");
 		if (std::filesystem::exists(temporary))
@@ -280,23 +294,29 @@ namespace texas::solver::multiway
 		std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
 		if (!output)
 			throw std::runtime_error("external checkpoint manifest cannot be opened");
-		output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-		output.flush();
-		if (!output)
-			throw std::runtime_error("external checkpoint manifest write failed");
-		output.close();
-		if (synchronous_durability)
-			sync_file_path(temporary);
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external_manifest.write_and_sync");
+			output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+			output.flush();
+			if (!output)
+				throw std::runtime_error("external checkpoint manifest write failed");
+			output.close();
+			if (synchronous_durability)
+				sync_file_path(temporary);
+		}
 		if (options.fail_before_publication)
 			throw std::runtime_error("injected external checkpoint manifest publication failure");
-		texas::core::publish_atomic_replace(temporary, path,
-			"external checkpoint manifest publish failed",
-			texas::core::AtomicPublishFallbackPolicy::RejectNonAtomicFallback);
-		if (synchronous_durability)
-			sync_directory_path(path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path());
-		for (std::size_t component = 0U; component < segment_references.size(); ++component)
-			write_checkpoint_pin(external_storage_directory / kComponentNames[component], pin_id,
-				segment_references[component], synchronous_durability);
+		{
+			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.checkpoint.external_manifest.publish");
+			texas::core::publish_atomic_replace(temporary, path,
+				"external checkpoint manifest publish failed",
+				texas::core::AtomicPublishFallbackPolicy::RejectNonAtomicFallback);
+			if (synchronous_durability)
+				sync_directory_path(path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path());
+			for (std::size_t component = 0U; component < segment_references.size(); ++component)
+				write_checkpoint_pin(external_storage_directory / kComponentNames[component], pin_id,
+					segment_references[component], synchronous_durability);
+		}
 	}
 
 	void release_multiway_external_checkpoint_manifest_pins(
