@@ -111,6 +111,18 @@ TEST_CASE(multiway_public_builder_borrowed_view_matches_owning_descriptor)
 	EXPECT_EQ(
 		texas::MultiwayPublicBuilder::stable_action_menu_id(view.legal_actions, view.legal_action_count),
 		texas::MultiwayPublicBuilder::stable_action_menu_id(root.legal_actions));
+	const auto fixed_betting = texas::make_multiway_fixed_state(root.betting);
+	auto fixed_view = view;
+	fixed_view.betting = nullptr;
+	fixed_view.fixed_betting = &fixed_betting;
+	const auto fixed_materialized = texas::MultiwayPublicBuilder::materialize(fixed_view);
+	expect_same_public_state(root, fixed_materialized);
+	expect_view_identity_matches(fixed_materialized);
+	EXPECT_EQ(texas::MultiwayPublicBuilder::stable_public_state_id(fixed_view), root.id.value);
+	texas::MultiwayPublicIdentityInspection fixed_inspection;
+	EXPECT_TRUE(texas::MultiwayPublicBuilder::inspect_schema_v2_identity(fixed_view, fixed_inspection));
+	EXPECT_EQ(fixed_inspection.canonical_history_id, root.canonical_history_id);
+	EXPECT_EQ(fixed_inspection.public_state_id, root.id);
 
 	const auto child_snapshot = texas::MultiwayState::from_snapshot(root.betting)
 								.apply(menu[1].action, menu[1].target_street_contribution)
@@ -122,6 +134,9 @@ TEST_CASE(multiway_public_builder_borrowed_view_matches_owning_descriptor)
 		view, 1U, child_snapshot, child_menu.data(), child_menu.size());
 	expect_same_public_state(action_child, view_action_child);
 	expect_view_identity_matches(view_action_child);
+	const auto fixed_view_action_child = texas::MultiwayPublicBuilder::make_action_child(
+		fixed_view, 1U, child_snapshot, child_menu);
+	expect_same_public_state(action_child, fixed_view_action_child);
 	const auto action_view = texas::MultiwayPublicBuilder::view_of(action_child);
 	const auto action_materialized = texas::MultiwayPublicBuilder::materialize(action_view);
 	expect_same_public_state(action_child, action_materialized);

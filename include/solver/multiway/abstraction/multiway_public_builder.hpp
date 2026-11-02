@@ -26,7 +26,7 @@ namespace texas::solver::multiway
 	};
 #pragma pack(pop)
 
-	/** Non-owning access to one canonical public descriptor's variable-length fields. */
+	/** Non-owning public-state fields backed by either dynamic or fixed betting storage. */
 #pragma pack(push, 8)
 	struct MultiwayPublicStateView
 	{
@@ -35,6 +35,7 @@ namespace texas::solver::multiway
 		const MultiwayPublicParentEdge* incoming_edge = nullptr;
 		const std::uint64_t* canonical_history_id = nullptr;
 		const MultiwayBettingSnapshot* betting = nullptr;
+		const MultiwayFixedState* fixed_betting = nullptr;
 		const std::uint8_t* board = nullptr;
 		std::size_t board_count = 0U;
 		const MultiwayBoardRunoutState* board_runout = nullptr;

@@ -113,6 +113,50 @@ namespace texas::solver::multiway
 				append_byte(hash, value ? 1U : 0U);
 		}
 
+		void append_fixed_ints_field(
+			std::uint64_t& hash,
+			FingerprintField field,
+			const std::array<int, kMultiwayFixedMaxSeats>& values,
+			std::size_t value_count) noexcept
+		{
+			append_field_prefix(hash, field, value_count * sizeof(std::uint64_t));
+			for (std::size_t index = 0U; index < value_count; ++index)
+				append_u64_bytes(hash, static_cast<std::uint64_t>(static_cast<std::int64_t>(values[index])));
+		}
+
+		void append_fixed_bools_field(
+			std::uint64_t& hash,
+			FingerprintField field,
+			const std::array<bool, kMultiwayFixedMaxSeats>& values,
+			std::size_t value_count) noexcept
+		{
+			append_field_prefix(hash, field, value_count);
+			for (std::size_t index = 0U; index < value_count; ++index)
+				append_byte(hash, values[index] ? 1U : 0U);
+		}
+
+		void append_fixed_betting_fields(
+			std::uint64_t& hash,
+			const MultiwayFixedState& betting) noexcept
+		{
+			const auto seat_count = static_cast<std::size_t>(betting.seat_count);
+			append_fixed_ints_field(hash, FingerprintField::BettingStacks, betting.stacks, seat_count);
+			append_fixed_ints_field(hash, FingerprintField::BettingContributions, betting.contributions, seat_count);
+			append_fixed_ints_field(hash, FingerprintField::BettingStreetContributions, betting.street_contributions, seat_count);
+			append_fixed_bools_field(hash, FingerprintField::BettingFolded, betting.folded, seat_count);
+			append_fixed_bools_field(hash, FingerprintField::BettingAllIn, betting.all_in, seat_count);
+			append_fixed_bools_field(hash, FingerprintField::BettingMayRaise, betting.may_raise, seat_count);
+			append_fixed_bools_field(hash, FingerprintField::BettingPending, betting.pending, seat_count);
+			append_fixed_bools_field(hash, FingerprintField::BettingHasActed, betting.has_acted, seat_count);
+			append_fixed_ints_field(hash, FingerprintField::BettingFaced, betting.bet_faced_when_acted, seat_count);
+			append_i64_field(hash, FingerprintField::CurrentPlayer, betting.current_player);
+			append_i64_field(hash, FingerprintField::LastAggressor, betting.last_aggressor);
+			append_i64_field(hash, FingerprintField::CurrentBet, betting.current_bet);
+			append_i64_field(hash, FingerprintField::LastFullRaise, betting.last_full_raise_size);
+			append_i64_field(hash, FingerprintField::BigBlind, betting.big_blind);
+			append_u64_field(hash, FingerprintField::Street, static_cast<std::uint64_t>(betting.street));
+		}
+
 		std::uint64_t non_zero(std::uint64_t value) noexcept
 		{
 			return value == 0U ? 1U : value;
@@ -340,6 +384,41 @@ namespace texas::solver::multiway
 			return true;
 		}
 
+		bool inspect_schema_v2_identity_raw(
+			const MultiwayFixedState& betting,
+			const std::uint8_t* board,
+			std::size_t board_count,
+			const MultiwayPublicHistoryEntry* history,
+			std::size_t history_count,
+			const MultiwayActionDescriptor* legal_actions,
+			std::size_t legal_action_count,
+			MultiwayPublicIdentityInspection& output) noexcept
+		{
+			output = {};
+			if (betting.seat_count < 2U || betting.seat_count > kMultiwayFixedMaxSeats ||
+				(board_count != 0U && board == nullptr) ||
+				(history_count != 0U && history == nullptr) ||
+				(legal_action_count != 0U && legal_actions == nullptr) ||
+				board_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(std::uint8_t) ||
+				history_count > std::numeric_limits<std::size_t>::max() / (4U * sizeof(std::uint64_t)) ||
+				history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayPublicHistoryEntry) ||
+				legal_action_count > std::numeric_limits<std::size_t>::max() / (2U * sizeof(std::uint64_t)) ||
+				legal_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayActionDescriptor) ||
+				!valid_schema_v2_history(history, history_count, betting.seat_count))
+				return false;
+
+			std::uint64_t history_hash = 0U;
+			std::uint64_t public_state_hash = 0U;
+			begin_fingerprint(history_hash);
+			begin_fingerprint(public_state_hash);
+			append_fixed_betting_fields(public_state_hash, betting);
+			append_cards_field(public_state_hash, FingerprintField::Board, board, board_count);
+			append_history_pair(history_hash, public_state_hash, history, history_count);
+			append_action_menu(public_state_hash, legal_actions, legal_action_count);
+			output = { non_zero(history_hash), { non_zero(public_state_hash) }, true };
+			return true;
+		}
+
 	} // namespace
 
 	MultiwayPublicStateView MultiwayPublicBuilder::view_of(
@@ -351,6 +430,7 @@ namespace texas::solver::multiway
 			&state.incoming_edge,
 			&state.canonical_history_id,
 			&state.betting,
+			nullptr,
 			state.board.data(),
 			state.board.size(),
 			&state.board_runout,
@@ -366,7 +446,9 @@ namespace texas::solver::multiway
 	{
 		MultiwayPublicStateDescriptor result;
 		if (view.id == nullptr || view.parent_id == nullptr || view.incoming_edge == nullptr ||
-			view.canonical_history_id == nullptr || view.betting == nullptr || view.board_runout == nullptr ||
+			view.canonical_history_id == nullptr ||
+			((view.betting == nullptr) == (view.fixed_betting == nullptr)) ||
+			view.board_runout == nullptr ||
 			(view.board_count != 0U && view.board == nullptr) ||
 			(view.history_count != 0U && view.history == nullptr) ||
 			(view.legal_action_count != 0U && view.legal_actions == nullptr) ||
@@ -384,7 +466,10 @@ namespace texas::solver::multiway
 		result.parent_id = *view.parent_id;
 		result.incoming_edge = *view.incoming_edge;
 		result.canonical_history_id = *view.canonical_history_id;
-		result.betting = *view.betting;
+		if (view.betting != nullptr)
+			result.betting = *view.betting;
+		else
+			result.betting = make_multiway_betting_snapshot(*view.fixed_betting);
 		result.board_runout = *view.board_runout;
 		if (view.board_count != 0U)
 			result.board.assign(view.board, view.board + view.board_count);
@@ -599,7 +684,7 @@ namespace texas::solver::multiway
 		std::vector<MultiwayActionDescriptor> child_legal_actions)
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.make_action_child_from_view");
-		if (parent.id == nullptr || parent.betting == nullptr ||
+		if (parent.id == nullptr || (parent.betting == nullptr) == (parent.fixed_betting == nullptr) ||
 			(parent.board_count != 0U && parent.board == nullptr) ||
 			(parent.history_count != 0U && parent.history == nullptr) ||
 			(parent.legal_action_count != 0U && parent.legal_actions == nullptr) ||
@@ -619,8 +704,15 @@ namespace texas::solver::multiway
 		{
 			throw std::invalid_argument("multiway public builder child action menu is oversized");
 		}
-		const auto parent_state = MultiwayState::from_snapshot(*parent.betting);
-		if (parent_state.current_player() < 0 || action_index >= parent.legal_action_count)
+		PlayerId parent_actor = -1;
+		if (parent.betting != nullptr)
+			parent_actor = MultiwayState::from_snapshot(*parent.betting).current_player();
+		else
+		{
+			parent.fixed_betting->validate();
+			parent_actor = parent.fixed_betting->current_player;
+		}
+		if (parent_actor < 0 || action_index >= parent.legal_action_count)
 		{
 			throw std::invalid_argument("multiway public builder action child has no selected legal action");
 		}
@@ -641,7 +733,7 @@ namespace texas::solver::multiway
 		if (parent.history_count != 0U)
 			child.history.assign(parent.history, parent.history + parent.history_count);
 		canonicalize_history(child.history);
-		child.history.push_back({ parent_state.current_player(), action });
+		child.history.push_back({ parent_actor, action });
 		child.history.back().action.action_index = 0U;
 		const auto child_state = make_multiway_fixed_state(child.betting);
 		child.board_runout = {
@@ -777,7 +869,7 @@ namespace texas::solver::multiway
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.make_board_chance_child_from_view");
 		MultiwayPublicStateDescriptor child;
-		if (parent.id == nullptr || parent.betting == nullptr ||
+		if (parent.id == nullptr || (parent.betting == nullptr) == (parent.fixed_betting == nullptr) ||
 			(parent.board_count != 0U && parent.board == nullptr) ||
 			(parent.history_count != 0U && parent.history == nullptr) ||
 			parent.board_count > 5U ||
@@ -795,7 +887,10 @@ namespace texas::solver::multiway
 
 		child.parent_id = *parent.id;
 		child.incoming_edge = edge.incoming_edge;
-		child.betting = *parent.betting;
+		if (parent.betting != nullptr)
+			child.betting = *parent.betting;
+		else
+			child.betting = make_multiway_betting_snapshot(*parent.fixed_betting);
 		std::vector<std::uint8_t> parent_board;
 		if (parent.board_count != 0U)
 			parent_board.assign(parent.board, parent.board + parent.board_count);
@@ -824,7 +919,7 @@ namespace texas::solver::multiway
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.make_sampled_chance_child_from_view");
 		MultiwayPublicStateDescriptor child;
-		if (parent.id == nullptr || parent.betting == nullptr ||
+		if (parent.id == nullptr || (parent.betting == nullptr) == (parent.fixed_betting == nullptr) ||
 			(parent.board_count != 0U && parent.board == nullptr) ||
 			(parent.history_count != 0U && parent.history == nullptr) ||
 			parent.board_count > 5U ||
@@ -846,7 +941,10 @@ namespace texas::solver::multiway
 
 		child.parent_id = *parent.id;
 		child.incoming_edge.kind = MultiwayPublicParentEdgeKind::BoardChance;
-		child.betting = *parent.betting;
+		if (parent.betting != nullptr)
+			child.betting = *parent.betting;
+		else
+			child.betting = make_multiway_betting_snapshot(*parent.fixed_betting);
 		std::vector<std::uint8_t> parent_board;
 		if (parent.board_count != 0U)
 			parent_board.assign(parent.board, parent.board + parent.board_count);
@@ -967,7 +1065,7 @@ namespace texas::solver::multiway
 	std::uint64_t MultiwayPublicBuilder::stable_public_state_id(
 		const MultiwayPublicStateView& view) noexcept
 	{
-		if (view.betting == nullptr ||
+		if ((view.betting == nullptr) == (view.fixed_betting == nullptr) ||
 			(view.board_count != 0U && view.board == nullptr) ||
 			(view.history_count != 0U && view.history == nullptr) ||
 			(view.legal_action_count != 0U && view.legal_actions == nullptr) ||
@@ -981,24 +1079,32 @@ namespace texas::solver::multiway
 			view.legal_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
 				sizeof(MultiwayActionDescriptor))
 			return 0U;
-		const auto& betting = *view.betting;
+		if (view.fixed_betting != nullptr &&
+			(view.fixed_betting->seat_count < 2U || view.fixed_betting->seat_count > kMultiwayFixedMaxSeats))
+			return 0U;
 		std::uint64_t hash = 0U;
 		begin_fingerprint(hash);
-		append_ints_field(hash, FingerprintField::BettingStacks, betting.stacks);
-		append_ints_field(hash, FingerprintField::BettingContributions, betting.contributions);
-		append_ints_field(hash, FingerprintField::BettingStreetContributions, betting.street_contributions);
-		append_bools_field(hash, FingerprintField::BettingFolded, betting.folded);
-		append_bools_field(hash, FingerprintField::BettingAllIn, betting.all_in);
-		append_bools_field(hash, FingerprintField::BettingMayRaise, betting.may_raise);
-		append_bools_field(hash, FingerprintField::BettingPending, betting.pending);
-		append_bools_field(hash, FingerprintField::BettingHasActed, betting.has_acted);
-		append_ints_field(hash, FingerprintField::BettingFaced, betting.bet_faced_when_acted);
-		append_i64_field(hash, FingerprintField::CurrentPlayer, betting.current_player);
-		append_i64_field(hash, FingerprintField::LastAggressor, betting.last_aggressor);
-		append_i64_field(hash, FingerprintField::CurrentBet, betting.current_bet);
-		append_i64_field(hash, FingerprintField::LastFullRaise, betting.last_full_raise_size);
-		append_i64_field(hash, FingerprintField::BigBlind, betting.big_blind);
-		append_u64_field(hash, FingerprintField::Street, static_cast<std::uint64_t>(betting.street));
+		if (view.betting != nullptr)
+		{
+			const auto& betting = *view.betting;
+			append_ints_field(hash, FingerprintField::BettingStacks, betting.stacks);
+			append_ints_field(hash, FingerprintField::BettingContributions, betting.contributions);
+			append_ints_field(hash, FingerprintField::BettingStreetContributions, betting.street_contributions);
+			append_bools_field(hash, FingerprintField::BettingFolded, betting.folded);
+			append_bools_field(hash, FingerprintField::BettingAllIn, betting.all_in);
+			append_bools_field(hash, FingerprintField::BettingMayRaise, betting.may_raise);
+			append_bools_field(hash, FingerprintField::BettingPending, betting.pending);
+			append_bools_field(hash, FingerprintField::BettingHasActed, betting.has_acted);
+			append_ints_field(hash, FingerprintField::BettingFaced, betting.bet_faced_when_acted);
+			append_i64_field(hash, FingerprintField::CurrentPlayer, betting.current_player);
+			append_i64_field(hash, FingerprintField::LastAggressor, betting.last_aggressor);
+			append_i64_field(hash, FingerprintField::CurrentBet, betting.current_bet);
+			append_i64_field(hash, FingerprintField::LastFullRaise, betting.last_full_raise_size);
+			append_i64_field(hash, FingerprintField::BigBlind, betting.big_blind);
+			append_u64_field(hash, FingerprintField::Street, static_cast<std::uint64_t>(betting.street));
+		}
+		else
+			append_fixed_betting_fields(hash, *view.fixed_betting);
 		append_cards_field(hash, FingerprintField::Board, view.board, view.board_count);
 		append_history(hash, view.history, view.history_count);
 		append_action_menu(hash, view.legal_actions, view.legal_action_count);
@@ -1113,10 +1219,22 @@ namespace texas::solver::multiway
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.inspect_schema_v2_view");
 		output = {};
-		if (view.betting == nullptr)
+		if ((view.betting == nullptr) == (view.fixed_betting == nullptr))
 			return false;
+		if (view.betting != nullptr)
+		{
+			return inspect_schema_v2_identity_raw(
+				*view.betting,
+				view.board,
+				view.board_count,
+				view.history,
+				view.history_count,
+				view.legal_actions,
+				view.legal_action_count,
+				output);
+		}
 		return inspect_schema_v2_identity_raw(
-			*view.betting,
+			*view.fixed_betting,
 			view.board,
 			view.board_count,
 			view.history,
