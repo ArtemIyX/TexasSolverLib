@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -76,11 +77,20 @@ namespace texas::solver::multiway
 		void append_cards_field(
 			std::uint64_t& hash,
 			FingerprintField field,
+			const std::uint8_t* cards,
+			std::size_t card_count) noexcept
+		{
+			append_field_prefix(hash, field, card_count);
+			for (std::size_t index = 0U; index < card_count; ++index)
+				append_byte(hash, cards[index]);
+		}
+
+		void append_cards_field(
+			std::uint64_t& hash,
+			FingerprintField field,
 			const std::vector<std::uint8_t>& cards) noexcept
 		{
-			append_field_prefix(hash, field, cards.size());
-			for (const auto card : cards)
-				append_byte(hash, card);
+			append_cards_field(hash, field, cards.data(), cards.size());
 		}
 
 		void append_ints_field(
@@ -186,25 +196,73 @@ namespace texas::solver::multiway
 			};
 		}
 
-		void append_action_menu(std::uint64_t& hash, const std::vector<MultiwayActionDescriptor>& menu) noexcept
+		void append_action_menu(
+			std::uint64_t& hash,
+			const MultiwayActionDescriptor* menu,
+			std::size_t action_count) noexcept
 		{
-			append_field_prefix(hash, FingerprintField::ActionMenu, menu.size() * 2U * sizeof(std::uint64_t));
-			for (const auto& action : menu)
+			append_field_prefix(hash, FingerprintField::ActionMenu, action_count * 2U * sizeof(std::uint64_t));
+			for (std::size_t index = 0U; index < action_count; ++index)
 			{
+				const auto& action = menu[index];
 				append_u64_bytes(hash, static_cast<std::uint64_t>(action.action));
 				append_u64_bytes(hash, static_cast<std::uint64_t>(static_cast<std::int64_t>(action.target_street_contribution)));
 			}
 		}
 
-		void append_history(std::uint64_t& hash, const std::vector<MultiwayPublicHistoryEntry>& history) noexcept
+		void append_action_menu(
+			std::uint64_t& hash,
+			const std::vector<MultiwayActionDescriptor>& menu) noexcept
 		{
-			append_field_prefix(hash, FingerprintField::History, history.size() * 4U * sizeof(std::uint64_t));
-			for (const auto& entry : history)
+			append_action_menu(hash, menu.data(), menu.size());
+		}
+
+		void append_history(
+			std::uint64_t& hash,
+			const MultiwayPublicHistoryEntry* history,
+			std::size_t history_count) noexcept
+		{
+			append_field_prefix(hash, FingerprintField::History, history_count * 4U * sizeof(std::uint64_t));
+			for (std::size_t index = 0U; index < history_count; ++index)
 			{
+				const auto& entry = history[index];
 				append_u64_bytes(hash, static_cast<std::uint64_t>(static_cast<std::int64_t>(entry.actor)));
 				append_u64_bytes(hash, static_cast<std::uint64_t>(entry.action.action));
 				append_u64_bytes(hash, static_cast<std::uint64_t>(static_cast<std::int64_t>(entry.action.target_street_contribution)));
 				append_u64_bytes(hash, entry.action.action_menu_id);
+			}
+		}
+
+		void append_history(
+			std::uint64_t& hash,
+			const std::vector<MultiwayPublicHistoryEntry>& history) noexcept
+		{
+			append_history(hash, history.data(), history.size());
+		}
+
+		void append_history_pair(
+			std::uint64_t& first_hash,
+			std::uint64_t& second_hash,
+			const MultiwayPublicHistoryEntry* history,
+			std::size_t history_count) noexcept
+		{
+			const auto history_bytes = history_count * 4U * sizeof(std::uint64_t);
+			append_field_prefix(first_hash, FingerprintField::History, history_bytes);
+			append_field_prefix(second_hash, FingerprintField::History, history_bytes);
+			for (std::size_t index = 0U; index < history_count; ++index)
+			{
+				const auto& entry = history[index];
+				const std::array<std::uint64_t, 4U> fields = {
+					static_cast<std::uint64_t>(static_cast<std::int64_t>(entry.actor)),
+					static_cast<std::uint64_t>(entry.action.action),
+					static_cast<std::uint64_t>(static_cast<std::int64_t>(entry.action.target_street_contribution)),
+					entry.action.action_menu_id,
+				};
+				for (const auto field : fields)
+				{
+					append_u64_bytes(first_hash, field);
+					append_u64_bytes(second_hash, field);
+				}
 			}
 		}
 
@@ -214,18 +272,128 @@ namespace texas::solver::multiway
 		}
 
 		bool valid_schema_v2_history(
-			const std::vector<MultiwayPublicHistoryEntry>& history,
+			const MultiwayPublicHistoryEntry* history,
+			std::size_t history_count,
 			std::size_t seat_count) noexcept
 		{
-			for (const auto& entry : history)
+			for (std::size_t index = 0U; index < history_count; ++index)
 			{
+				const auto& entry = history[index];
 				if (entry.actor < 0 || static_cast<std::size_t>(entry.actor) >= seat_count || !valid_history_action(entry.action.action) || entry.action.action_index != 0U || entry.action.action_menu_id == 0U || entry.action.target_street_contribution < 0)
 					return false;
 			}
 			return true;
 		}
 
+		bool valid_schema_v2_history(
+			const std::vector<MultiwayPublicHistoryEntry>& history,
+			std::size_t seat_count) noexcept
+		{
+			return valid_schema_v2_history(history.data(), history.size(), seat_count);
+		}
+
+		bool inspect_schema_v2_identity_raw(
+			const MultiwayBettingSnapshot& betting,
+			const std::uint8_t* board,
+			std::size_t board_count,
+			const MultiwayPublicHistoryEntry* history,
+			std::size_t history_count,
+			const MultiwayActionDescriptor* legal_actions,
+			std::size_t legal_action_count,
+			MultiwayPublicIdentityInspection& output) noexcept
+		{
+			output = {};
+			if ((board_count != 0U && board == nullptr) ||
+				(history_count != 0U && history == nullptr) ||
+				(legal_action_count != 0U && legal_actions == nullptr) ||
+				board_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(std::uint8_t) ||
+				history_count > std::numeric_limits<std::size_t>::max() / (4U * sizeof(std::uint64_t)) ||
+				history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayPublicHistoryEntry) ||
+				legal_action_count > std::numeric_limits<std::size_t>::max() / (2U * sizeof(std::uint64_t)) ||
+				legal_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayActionDescriptor) ||
+				!valid_schema_v2_history(history, history_count, betting.stacks.size()))
+				return false;
+
+			std::uint64_t history_hash = 0U;
+			std::uint64_t public_state_hash = 0U;
+			begin_fingerprint(history_hash);
+			begin_fingerprint(public_state_hash);
+			append_ints_field(public_state_hash, FingerprintField::BettingStacks, betting.stacks);
+			append_ints_field(public_state_hash, FingerprintField::BettingContributions, betting.contributions);
+			append_ints_field(public_state_hash, FingerprintField::BettingStreetContributions, betting.street_contributions);
+			append_bools_field(public_state_hash, FingerprintField::BettingFolded, betting.folded);
+			append_bools_field(public_state_hash, FingerprintField::BettingAllIn, betting.all_in);
+			append_bools_field(public_state_hash, FingerprintField::BettingMayRaise, betting.may_raise);
+			append_bools_field(public_state_hash, FingerprintField::BettingPending, betting.pending);
+			append_bools_field(public_state_hash, FingerprintField::BettingHasActed, betting.has_acted);
+			append_ints_field(public_state_hash, FingerprintField::BettingFaced, betting.bet_faced_when_acted);
+			append_i64_field(public_state_hash, FingerprintField::CurrentPlayer, betting.current_player);
+			append_i64_field(public_state_hash, FingerprintField::LastAggressor, betting.last_aggressor);
+			append_i64_field(public_state_hash, FingerprintField::CurrentBet, betting.current_bet);
+			append_i64_field(public_state_hash, FingerprintField::LastFullRaise, betting.last_full_raise_size);
+			append_i64_field(public_state_hash, FingerprintField::BigBlind, betting.big_blind);
+			append_u64_field(public_state_hash, FingerprintField::Street, static_cast<std::uint64_t>(betting.street));
+			append_cards_field(public_state_hash, FingerprintField::Board, board, board_count);
+			append_history_pair(history_hash, public_state_hash, history, history_count);
+			append_action_menu(public_state_hash, legal_actions, legal_action_count);
+			output = { non_zero(history_hash), { non_zero(public_state_hash) }, true };
+			return true;
+		}
+
 	} // namespace
+
+	MultiwayPublicStateView MultiwayPublicBuilder::view_of(
+		const MultiwayPublicStateDescriptor& state) noexcept
+	{
+		return {
+			&state.id,
+			&state.parent_id,
+			&state.incoming_edge,
+			&state.canonical_history_id,
+			&state.betting,
+			state.board.data(),
+			state.board.size(),
+			&state.board_runout,
+			state.history.data(),
+			state.history.size(),
+			state.legal_actions.data(),
+			state.legal_actions.size(),
+		};
+	}
+
+	MultiwayPublicStateDescriptor MultiwayPublicBuilder::materialize(
+		const MultiwayPublicStateView& view)
+	{
+		MultiwayPublicStateDescriptor result;
+		if (view.id == nullptr || view.parent_id == nullptr || view.incoming_edge == nullptr ||
+			view.canonical_history_id == nullptr || view.betting == nullptr || view.board_runout == nullptr ||
+			(view.board_count != 0U && view.board == nullptr) ||
+			(view.history_count != 0U && view.history == nullptr) ||
+			(view.legal_action_count != 0U && view.legal_actions == nullptr) ||
+			view.board_count > 5U ||
+			view.board_count > result.board.max_size() ||
+			view.board_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(std::uint8_t) ||
+			view.history_count > result.history.max_size() ||
+			view.history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayPublicHistoryEntry) ||
+			view.legal_action_count > result.legal_actions.max_size() ||
+			view.legal_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayActionDescriptor))
+		{
+			throw std::invalid_argument("multiway public state view is incomplete");
+		}
+		result.id = *view.id;
+		result.parent_id = *view.parent_id;
+		result.incoming_edge = *view.incoming_edge;
+		result.canonical_history_id = *view.canonical_history_id;
+		result.betting = *view.betting;
+		result.board_runout = *view.board_runout;
+		if (view.board_count != 0U)
+			result.board.assign(view.board, view.board + view.board_count);
+		if (view.history_count != 0U)
+			result.history.assign(view.history, view.history + view.history_count);
+		if (view.legal_action_count != 0U)
+			result.legal_actions.assign(view.legal_actions, view.legal_actions + view.legal_action_count);
+		return result;
+	}
 
 	std::vector<MultiwayActionDescriptor> MultiwayPublicBuilder::canonicalize_action_menu(
 		const MultiwayBettingSnapshot& betting,
@@ -266,9 +434,22 @@ namespace texas::solver::multiway
 	std::uint64_t MultiwayPublicBuilder::stable_action_menu_id(
 		const std::vector<MultiwayActionDescriptor>& canonical_menu) noexcept
 	{
+		return stable_action_menu_id(canonical_menu.data(), canonical_menu.size());
+	}
+
+	std::uint64_t MultiwayPublicBuilder::stable_action_menu_id(
+		const MultiwayActionDescriptor* canonical_menu,
+		std::size_t action_count) noexcept
+	{
+		if ((action_count != 0U && canonical_menu == nullptr) ||
+			action_count > std::numeric_limits<std::size_t>::max() /
+				(2U * sizeof(std::uint64_t)) ||
+			action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+				sizeof(MultiwayActionDescriptor))
+			return 0U;
 		std::uint64_t hash = 0U;
 		begin_fingerprint(hash);
-		append_action_menu(hash, canonical_menu);
+		append_action_menu(hash, canonical_menu, action_count);
 		return non_zero(hash);
 	}
 
@@ -394,16 +575,108 @@ namespace texas::solver::multiway
 		const MultiwayActionDescriptor* child_legal_actions,
 		std::size_t child_action_count)
 	{
-		if (child_action_count != 0U && child_legal_actions == nullptr)
+		if ((child_action_count != 0U && child_legal_actions == nullptr) ||
+			child_action_count > std::numeric_limits<std::size_t>::max() /
+				(2U * sizeof(std::uint64_t)) ||
+			child_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+				sizeof(MultiwayActionDescriptor))
 		{
-			throw std::invalid_argument("multiway public builder received a null action scratch view");
+			throw std::invalid_argument("multiway public builder received an invalid action scratch view");
+		}
+		std::vector<MultiwayActionDescriptor> actions;
+		if (child_action_count > actions.max_size())
+			throw std::invalid_argument("multiway public builder child action menu is oversized");
+		actions.reserve(child_action_count);
+		if (child_action_count != 0U)
+			actions.assign(child_legal_actions, child_legal_actions + child_action_count);
+		return make_action_child(parent, action_index, std::move(child_betting), std::move(actions));
+	}
+
+	MultiwayPublicStateDescriptor MultiwayPublicBuilder::make_action_child(
+		const MultiwayPublicStateView& parent,
+		std::uint32_t action_index,
+		MultiwayBettingSnapshot child_betting,
+		std::vector<MultiwayActionDescriptor> child_legal_actions)
+	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.make_action_child_from_view");
+		if (parent.id == nullptr || parent.betting == nullptr ||
+			(parent.board_count != 0U && parent.board == nullptr) ||
+			(parent.history_count != 0U && parent.history == nullptr) ||
+			(parent.legal_action_count != 0U && parent.legal_actions == nullptr) ||
+			parent.board_count > 5U ||
+			parent.board_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(std::uint8_t) ||
+			parent.history_count >= std::numeric_limits<std::size_t>::max() / (4U * sizeof(std::uint64_t)) ||
+			parent.history_count >= static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayPublicHistoryEntry) ||
+			parent.legal_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayActionDescriptor) ||
+			parent.legal_action_count > std::numeric_limits<std::size_t>::max() / (2U * sizeof(std::uint64_t)))
+		{
+			throw std::invalid_argument("multiway public builder received an invalid parent view");
+		}
+		if (child_legal_actions.size() > std::numeric_limits<std::size_t>::max() /
+			(2U * sizeof(std::uint64_t)) ||
+			child_legal_actions.size() > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+				sizeof(MultiwayActionDescriptor))
+		{
+			throw std::invalid_argument("multiway public builder child action menu is oversized");
+		}
+		const auto parent_state = MultiwayState::from_snapshot(*parent.betting);
+		if (parent_state.current_player() < 0 || action_index >= parent.legal_action_count)
+		{
+			throw std::invalid_argument("multiway public builder action child has no selected legal action");
+		}
+		const auto& action = parent.legal_actions[action_index];
+		if (action.action_index != action_index)
+		{
+			throw std::invalid_argument("multiway public builder action indices must be contiguous");
+		}
+
+		MultiwayPublicStateDescriptor child;
+		child.parent_id = *parent.id;
+		child.incoming_edge.kind = MultiwayPublicParentEdgeKind::BettingAction;
+		child.incoming_edge.action = action;
+		child.betting = std::move(child_betting);
+		if (parent.board_count != 0U)
+			child.board.assign(parent.board, parent.board + parent.board_count);
+		canonicalize_board(child.board);
+		if (parent.history_count != 0U)
+			child.history.assign(parent.history, parent.history + parent.history_count);
+		canonicalize_history(child.history);
+		child.history.push_back({ parent_state.current_player(), action });
+		child.history.back().action.action_index = 0U;
+		const auto child_state = make_multiway_fixed_state(child.betting);
+		child.board_runout = {
+			static_cast<std::uint8_t>(5U - child.board.size()),
+			child_state.next_node_kind() == MultiwayNextNodeKind::BoardRunout
+		};
+		child.legal_actions = canonicalize_action_menu(child.betting, std::move(child_legal_actions));
+		child.canonical_history_id = stable_history_id(child.history);
+		child.id = { stable_public_state_id(child.betting, child.board, child.history, child.legal_actions) };
+		if (child.id == *parent.id)
+		{
+			throw std::logic_error("multiway public builder produced a duplicate parent and child identity");
+		}
+		return child;
+	}
+
+	MultiwayPublicStateDescriptor MultiwayPublicBuilder::make_action_child(
+		const MultiwayPublicStateView& parent,
+		std::uint32_t action_index,
+		MultiwayBettingSnapshot child_betting,
+		const MultiwayActionDescriptor* child_legal_actions,
+		std::size_t child_action_count)
+	{
+		if ((child_action_count != 0U && child_legal_actions == nullptr) ||
+			child_action_count > std::numeric_limits<std::size_t>::max() /
+				(2U * sizeof(std::uint64_t)) ||
+			child_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+				sizeof(MultiwayActionDescriptor))
+		{
+			throw std::invalid_argument("multiway public builder received an invalid action scratch view");
 		}
 		std::vector<MultiwayActionDescriptor> actions;
 		actions.reserve(child_action_count);
 		if (child_action_count != 0U)
-		{
 			actions.assign(child_legal_actions, child_legal_actions + child_action_count);
-		}
 		return make_action_child(parent, action_index, std::move(child_betting), std::move(actions));
 	}
 
@@ -497,6 +770,143 @@ namespace texas::solver::multiway
 		return child;
 	}
 
+	MultiwayPublicStateDescriptor MultiwayPublicBuilder::make_board_chance_child(
+		const MultiwayPublicStateView& parent,
+		const MultiwayPublicBoardChanceEdge& edge,
+		std::vector<MultiwayActionDescriptor> child_legal_actions)
+	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.make_board_chance_child_from_view");
+		MultiwayPublicStateDescriptor child;
+		if (parent.id == nullptr || parent.betting == nullptr ||
+			(parent.board_count != 0U && parent.board == nullptr) ||
+			(parent.history_count != 0U && parent.history == nullptr) ||
+			parent.board_count > 5U ||
+			parent.board_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(std::uint8_t) ||
+			parent.history_count > std::numeric_limits<std::size_t>::max() / (4U * sizeof(std::uint64_t)) ||
+			parent.history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayPublicHistoryEntry) ||
+			parent.history_count > child.history.max_size())
+		{
+			throw std::invalid_argument("multiway public builder received an invalid chance parent view");
+		}
+		if (edge.parent_id != *parent.id || edge.incoming_edge.kind != MultiwayPublicParentEdgeKind::BoardChance)
+		{
+			throw std::invalid_argument("multiway public builder board chance edge has the wrong parent");
+		}
+
+		child.parent_id = *parent.id;
+		child.incoming_edge = edge.incoming_edge;
+		child.betting = *parent.betting;
+		std::vector<std::uint8_t> parent_board;
+		if (parent.board_count != 0U)
+			parent_board.assign(parent.board, parent.board + parent.board_count);
+		canonicalize_board(parent_board);
+		child.board = edge.chance.board;
+		canonicalize_board(child.board);
+		canonicalize_board_chance_edge(child.incoming_edge, parent_board, child.board);
+		child.board_runout = edge.chance.board_runout;
+		if (parent.history_count != 0U)
+			child.history.assign(parent.history, parent.history + parent.history_count);
+		canonicalize_history(child.history);
+		child.legal_actions = canonicalize_action_menu(child.betting, std::move(child_legal_actions));
+		child.canonical_history_id = stable_history_id(child.history);
+		child.id = { stable_public_state_id(child.betting, child.board, child.history, child.legal_actions) };
+		if (child.id == *parent.id)
+		{
+			throw std::logic_error("multiway public builder produced a duplicate chance identity");
+		}
+		return child;
+	}
+
+	MultiwayPublicStateDescriptor MultiwayPublicBuilder::make_board_chance_child(
+		const MultiwayPublicStateView& parent,
+		const MultiwaySampledPublicBoardChance& edge,
+		std::vector<MultiwayActionDescriptor> child_legal_actions)
+	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.make_sampled_chance_child_from_view");
+		MultiwayPublicStateDescriptor child;
+		if (parent.id == nullptr || parent.betting == nullptr ||
+			(parent.board_count != 0U && parent.board == nullptr) ||
+			(parent.history_count != 0U && parent.history == nullptr) ||
+			parent.board_count > 5U ||
+			parent.board_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(std::uint8_t) ||
+			parent.history_count > std::numeric_limits<std::size_t>::max() / (4U * sizeof(std::uint64_t)) ||
+			parent.history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayPublicHistoryEntry) ||
+			parent.history_count > child.history.max_size())
+		{
+			throw std::invalid_argument("multiway public builder received an invalid sampled chance parent view");
+		}
+		if (edge.parent_id != *parent.id ||
+			(edge.dealt_card_count != 1U && edge.dealt_card_count != 3U) ||
+			edge.board_count == 0U || edge.board_count > edge.board.size() ||
+			edge.dealt_card_count > edge.board_count || !std::isfinite(edge.probability) ||
+			edge.probability <= 0.0 || edge.probability > 1.0)
+		{
+			throw std::invalid_argument("multiway public builder sampled chance edge is invalid");
+		}
+
+		child.parent_id = *parent.id;
+		child.incoming_edge.kind = MultiwayPublicParentEdgeKind::BoardChance;
+		child.betting = *parent.betting;
+		std::vector<std::uint8_t> parent_board;
+		if (parent.board_count != 0U)
+			parent_board.assign(parent.board, parent.board + parent.board_count);
+		canonicalize_board(parent_board);
+		child.board.assign(edge.board.begin(), edge.board.begin() + edge.board_count);
+		canonicalize_board(child.board);
+		canonicalize_board_chance_edge(child.incoming_edge, parent_board, child.board);
+		child.board_runout = edge.board_runout;
+		if (parent.history_count != 0U)
+			child.history.assign(parent.history, parent.history + parent.history_count);
+		canonicalize_history(child.history);
+		child.legal_actions = canonicalize_action_menu(child.betting, std::move(child_legal_actions));
+		child.canonical_history_id = stable_history_id(child.history);
+		child.id = { stable_public_state_id(child.betting, child.board, child.history, child.legal_actions) };
+		if (child.id == *parent.id)
+		{
+			throw std::logic_error("multiway public builder produced a duplicate sampled chance identity");
+		}
+		return child;
+	}
+
+	MultiwayPublicStateDescriptor MultiwayPublicBuilder::make_street_transition_child(
+		const MultiwayPublicStateView& parent,
+		const MultiwayPublicStreetTransition& transition,
+		std::vector<MultiwayActionDescriptor> child_legal_actions)
+	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.make_street_transition_child_from_view");
+		MultiwayPublicStateDescriptor child;
+		if (parent.id == nullptr || (parent.history_count != 0U && parent.history == nullptr) ||
+			parent.history_count > std::numeric_limits<std::size_t>::max() / (4U * sizeof(std::uint64_t)) ||
+			parent.history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(MultiwayPublicHistoryEntry) ||
+			parent.history_count > child.history.max_size())
+		{
+			throw std::invalid_argument("multiway public builder received an invalid street parent view");
+		}
+		if (transition.parent_id != *parent.id ||
+			transition.incoming_edge.kind != MultiwayPublicParentEdgeKind::StreetTransition)
+		{
+			throw std::invalid_argument("multiway public builder street transition has the wrong parent");
+		}
+		child.parent_id = *parent.id;
+		child.incoming_edge = transition.incoming_edge;
+		child.betting = transition.transition.betting;
+		child.board = transition.transition.board;
+		canonicalize_board(child.board);
+		child.incoming_edge.transition_board = child.board;
+		child.board_runout = transition.transition.board_runout;
+		if (parent.history_count != 0U)
+			child.history.assign(parent.history, parent.history + parent.history_count);
+		canonicalize_history(child.history);
+		child.legal_actions = canonicalize_action_menu(child.betting, std::move(child_legal_actions));
+		child.canonical_history_id = stable_history_id(child.history);
+		child.id = { stable_public_state_id(child.betting, child.board, child.history, child.legal_actions) };
+		if (child.id == *parent.id)
+		{
+			throw std::logic_error("multiway public builder produced a duplicate street-transition identity");
+		}
+		return child;
+	}
+
 	std::uint64_t MultiwayPublicBuilder::stable_history_id(
 		const std::vector<MultiwayPublicHistoryEntry>& history) noexcept
 	{
@@ -504,6 +914,23 @@ namespace texas::solver::multiway
 		std::uint64_t hash = 0U;
 		begin_fingerprint(hash);
 		append_history(hash, history);
+		return non_zero(hash);
+	}
+
+	std::uint64_t MultiwayPublicBuilder::stable_history_id(
+		const MultiwayPublicStateView& view) noexcept
+	{
+		if (view.history_count != 0U && view.history == nullptr)
+			return 0U;
+		if (view.history_count > std::numeric_limits<std::size_t>::max() /
+			(4U * sizeof(std::uint64_t)))
+			return 0U;
+		if (view.history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+			sizeof(MultiwayPublicHistoryEntry))
+			return 0U;
+		std::uint64_t hash = 0U;
+		begin_fingerprint(hash);
+		append_history(hash, view.history, view.history_count);
 		return non_zero(hash);
 	}
 
@@ -534,6 +961,47 @@ namespace texas::solver::multiway
 		append_cards_field(hash, FingerprintField::Board, board);
 		append_history(hash, history);
 		append_action_menu(hash, legal_actions);
+		return non_zero(hash);
+	}
+
+	std::uint64_t MultiwayPublicBuilder::stable_public_state_id(
+		const MultiwayPublicStateView& view) noexcept
+	{
+		if (view.betting == nullptr ||
+			(view.board_count != 0U && view.board == nullptr) ||
+			(view.history_count != 0U && view.history == nullptr) ||
+			(view.legal_action_count != 0U && view.legal_actions == nullptr) ||
+			view.board_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(std::uint8_t) ||
+			view.history_count > std::numeric_limits<std::size_t>::max() /
+				(4U * sizeof(std::uint64_t)) ||
+			view.history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+				sizeof(MultiwayPublicHistoryEntry) ||
+			view.legal_action_count > std::numeric_limits<std::size_t>::max() /
+				(2U * sizeof(std::uint64_t)) ||
+			view.legal_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+				sizeof(MultiwayActionDescriptor))
+			return 0U;
+		const auto& betting = *view.betting;
+		std::uint64_t hash = 0U;
+		begin_fingerprint(hash);
+		append_ints_field(hash, FingerprintField::BettingStacks, betting.stacks);
+		append_ints_field(hash, FingerprintField::BettingContributions, betting.contributions);
+		append_ints_field(hash, FingerprintField::BettingStreetContributions, betting.street_contributions);
+		append_bools_field(hash, FingerprintField::BettingFolded, betting.folded);
+		append_bools_field(hash, FingerprintField::BettingAllIn, betting.all_in);
+		append_bools_field(hash, FingerprintField::BettingMayRaise, betting.may_raise);
+		append_bools_field(hash, FingerprintField::BettingPending, betting.pending);
+		append_bools_field(hash, FingerprintField::BettingHasActed, betting.has_acted);
+		append_ints_field(hash, FingerprintField::BettingFaced, betting.bet_faced_when_acted);
+		append_i64_field(hash, FingerprintField::CurrentPlayer, betting.current_player);
+		append_i64_field(hash, FingerprintField::LastAggressor, betting.last_aggressor);
+		append_i64_field(hash, FingerprintField::CurrentBet, betting.current_bet);
+		append_i64_field(hash, FingerprintField::LastFullRaise, betting.last_full_raise_size);
+		append_i64_field(hash, FingerprintField::BigBlind, betting.big_blind);
+		append_u64_field(hash, FingerprintField::Street, static_cast<std::uint64_t>(betting.street));
+		append_cards_field(hash, FingerprintField::Board, view.board, view.board_count);
+		append_history(hash, view.history, view.history_count);
+		append_action_menu(hash, view.legal_actions, view.legal_action_count);
 		return non_zero(hash);
 	}
 
@@ -629,6 +1097,33 @@ namespace texas::solver::multiway
 			true,
 		};
 		return true;
+	}
+
+	MultiwayPublicIdentityInspection MultiwayPublicBuilder::inspect_schema_v2_identity(
+		const MultiwayPublicStateView& view) noexcept
+	{
+		MultiwayPublicIdentityInspection output;
+		(void)inspect_schema_v2_identity(view, output);
+		return output;
+	}
+
+	bool MultiwayPublicBuilder::inspect_schema_v2_identity(
+		const MultiwayPublicStateView& view,
+		MultiwayPublicIdentityInspection& output) noexcept
+	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.identity.inspect_schema_v2_view");
+		output = {};
+		if (view.betting == nullptr)
+			return false;
+		return inspect_schema_v2_identity_raw(
+			*view.betting,
+			view.board,
+			view.board_count,
+			view.history,
+			view.history_count,
+			view.legal_actions,
+			view.legal_action_count,
+			output);
 	}
 
 	std::uint64_t MultiwayPublicBuilder::stable_lossless_current_round_key(
