@@ -449,9 +449,9 @@ namespace texas::solver::multiway
 			MultiwayExternalRecordLookupProfile* profile = nullptr) const;
 		// During a multi-store transaction, retain old input runs until the
 		// aggregate manifest commits. Call compact(false) afterward to reclaim them.
-		void compact(bool retain_input_runs = false);
-		void compact_batch_runs(std::uint64_t base_generation);
-		void reclaim_orphans();
+		void compact(bool retain_input_runs = false) { store_.compact(retain_input_runs); }
+		void compact_batch_runs(std::uint64_t base_generation) { store_.compact_batch_runs(base_generation); }
+		void reclaim_orphans() { store_.reclaim_orphans(); }
 		[[nodiscard]] std::uint64_t generation() const;
 		[[nodiscard]] std::uint64_t record_count() const;
 		[[nodiscard]] std::uint64_t last_batch_number() const;
@@ -674,14 +674,31 @@ namespace texas::solver::multiway
 	public:
 		/** Callback for visiting row bindings in stable infoset order. */
 		using OrderedRowVisitor = bool (*)(void*, const MultiwayExternalRowBinding&);
+		#pragma pack(push, 8)
+		struct DirectoryCapacity
+		{
+			std::size_t resident_slots = 0U;
+			std::size_t staged_slots = 0U;
+			std::uint64_t resident_bytes = 0U;
+			std::uint64_t staged_bytes = 0U;
+		};
+		#pragma pack(pop)
 
 		MultiwayExternalRowIndex(MultiwayExternalStorageConfig config,
-			std::uint32_t page_width);
+			std::uint32_t page_width, std::uint64_t resident_directory_budget_bytes = 0U,
+			std::uint64_t staged_directory_budget_bytes = 0U,
+			bool defer_directory_publication = false);
+		[[nodiscard]] static DirectoryCapacity directory_capacity_for_budgets(
+			std::uint64_t resident_budget_bytes, std::uint64_t staged_budget_bytes) noexcept;
 		void append_batch(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
 			const std::vector<MultiwaySparseRowShape>& rows, std::uint64_t& next_page_id);
 		[[nodiscard]] bool lookup(MultiwayPublicStateId state, std::int32_t seat,
 			MultiwayExternalRowMetadata& output) const;
+		[[nodiscard]] bool lookup_for_coordinator(MultiwayPublicStateId state, std::int32_t seat,
+			MultiwayExternalRowMetadata& output) const;
 		void lookup_rows(const std::vector<MultiwaySparseRowShape>& rows,
+			std::vector<MultiwayExternalRowMetadata>& output) const;
+		void lookup_rows_for_coordinator(const std::vector<MultiwaySparseRowShape>& rows,
 			std::vector<MultiwayExternalRowMetadata>& output) const;
 		[[nodiscard]] bool visit_ordered_rows(OrderedRowVisitor visitor,
 			void* context) const;
@@ -691,24 +708,60 @@ namespace texas::solver::multiway
 			std::uint32_t bucket, MultiwayExternalRowPage& output) const;
 		[[nodiscard]] MultiwayExternalStorageStats stats() const { return store_.stats(); }
 		[[nodiscard]] MultiwayExternalDiskUsage disk_usage() const { return store_.disk_usage(); }
-		void compact(bool retain_input_runs = false) { store_.compact(retain_input_runs); }
-		void compact_batch_runs(std::uint64_t base_generation) { store_.compact_batch_runs(base_generation); }
-		void reclaim_orphans() { store_.reclaim_orphans(); }
+		void compact(bool retain_input_runs = false);
+		void compact_batch_runs(std::uint64_t base_generation);
+		void reclaim_orphans();
 		[[nodiscard]] std::uint32_t page_width() const noexcept { return page_width_; }
 		[[nodiscard]] std::uint64_t instance_identity() const noexcept { return instance_identity_; }
 		[[nodiscard]] std::uint64_t next_page_id() const noexcept { return next_page_id_; }
 		[[nodiscard]] std::uint64_t generation() const { return store_.generation(); }
 		[[nodiscard]] std::uint64_t content_hash() const { return store_.content_hash(); }
+		void publish_staged_directory() noexcept;
 		void set_publication_observer(MultiwayExternalPublicationObserver observer, void* context)
 		{
 			store_.set_publication_observer(observer, context, 1U);
 		}
 
 	private:
+	#pragma pack(push, 8)
+		struct DirectoryEntry
+		{
+			std::uint64_t state_id = 0U;
+			std::uint8_t seat_mask = 0U;
+			std::array<MultiwayExternalRowMetadata, 6U> seats{};
+		};
+	#pragma pack(pop)
+		[[nodiscard]] static std::size_t directory_slot_count(std::uint64_t byte_budget) noexcept;
+		[[nodiscard]] static std::size_t directory_entry_limit(std::size_t slot_count) noexcept;
+		[[nodiscard]] static std::size_t directory_hash(std::uint64_t state_id) noexcept;
+		[[nodiscard]] static DirectoryEntry* find_directory_entry(
+			std::vector<DirectoryEntry>& slots, std::uint64_t state_id) noexcept;
+		[[nodiscard]] static const DirectoryEntry* find_directory_entry(
+			const std::vector<DirectoryEntry>& slots, std::uint64_t state_id) noexcept;
+		static bool insert_directory_entry(std::vector<DirectoryEntry>& slots,
+			std::size_t entry_limit, std::size_t& entry_count,
+			const DirectoryEntry& entry) noexcept;
+		void rebuild_directory();
+		void cache_durable_records(const std::vector<MultiwayExternalRecord>& records) noexcept;
+		[[nodiscard]] std::uint8_t lookup_cached(std::uint64_t state_id, std::int32_t seat,
+			MultiwayExternalRowMetadata& output, bool include_staged) const noexcept;
+		void lookup_rows_impl(const std::vector<MultiwaySparseRowShape>& rows,
+			std::vector<MultiwayExternalRowMetadata>& output, bool include_staged) const;
+		[[nodiscard]] bool lookup_durable(std::uint64_t state_id, std::int32_t seat,
+			MultiwayExternalRowMetadata& output) const;
 		const std::uint64_t instance_identity_;
 		MultiwayExternalRecordStore store_;
 		std::uint32_t page_width_ = 0U;
 		std::uint64_t next_page_id_ = 1U;
+		std::vector<DirectoryEntry> resident_directory_;
+		std::vector<DirectoryEntry> staged_directory_;
+		std::size_t resident_entry_limit_ = 0U;
+		std::size_t resident_entry_count_ = 0U;
+		std::size_t staged_entry_limit_ = 0U;
+		std::size_t staged_entry_count_ = 0U;
+		bool defer_directory_publication_ = false;
+		bool staged_directory_pending_ = false;
+		bool directory_invalid_ = false;
 	};
 
 	/** Per-operation timing and lookup counters for a compact page request. */

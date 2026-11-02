@@ -7,6 +7,8 @@ namespace texas::solver::multiway
 {
 	namespace
 	{
+		constexpr std::size_t kDirectoryMaximumProbes = 16U;
+
 		std::uint64_t allocate_row_index_identity()
 		{
 			static std::atomic<std::uint64_t> next_identity{ 1U };
@@ -22,9 +24,16 @@ namespace texas::solver::multiway
 	}
 
 	MultiwayExternalRowIndex::MultiwayExternalRowIndex(
-		MultiwayExternalStorageConfig config, std::uint32_t page_width)
+		MultiwayExternalStorageConfig config, std::uint32_t page_width,
+		std::uint64_t resident_directory_budget_bytes,
+		std::uint64_t staged_directory_budget_bytes, bool defer_directory_publication)
 		: instance_identity_(allocate_row_index_identity()),
-		  store_(std::move(config), 8U + 6U * 24U), page_width_(page_width)
+		  store_(std::move(config), 8U + 6U * 24U), page_width_(page_width),
+		  resident_directory_(directory_slot_count(resident_directory_budget_bytes)),
+		  staged_directory_(directory_slot_count(staged_directory_budget_bytes)),
+		  resident_entry_limit_(directory_entry_limit(resident_directory_.size())),
+		  staged_entry_limit_(directory_entry_limit(staged_directory_.size())),
+		  defer_directory_publication_(defer_directory_publication)
 	{
 		if (page_width_ == 0U)
 			throw std::invalid_argument("external row index requires a positive page width");
@@ -37,6 +46,198 @@ namespace texas::solver::multiway
 		}
 		else if (store_.record_count() != 0U)
 			throw std::invalid_argument("external row index is missing its page-id allocator record");
+		rebuild_directory();
+	}
+
+	std::size_t MultiwayExternalRowIndex::directory_slot_count(std::uint64_t byte_budget) noexcept
+	{
+		return static_cast<std::size_t>(std::min<std::uint64_t>(byte_budget / sizeof(DirectoryEntry),
+			std::numeric_limits<std::size_t>::max()));
+	}
+
+	std::size_t MultiwayExternalRowIndex::directory_entry_limit(std::size_t slot_count) noexcept
+	{
+		return (slot_count / 10U) * 7U + ((slot_count % 10U) * 7U) / 10U;
+	}
+
+	MultiwayExternalRowIndex::DirectoryCapacity
+	MultiwayExternalRowIndex::directory_capacity_for_budgets(
+		std::uint64_t resident_budget_bytes, std::uint64_t staged_budget_bytes) noexcept
+	{
+		DirectoryCapacity result{};
+		result.resident_slots = directory_slot_count(resident_budget_bytes);
+		result.staged_slots = directory_slot_count(staged_budget_bytes);
+		result.resident_bytes = static_cast<std::uint64_t>(result.resident_slots) * sizeof(DirectoryEntry);
+		result.staged_bytes = static_cast<std::uint64_t>(result.staged_slots) * sizeof(DirectoryEntry);
+		return result;
+	}
+
+	std::size_t MultiwayExternalRowIndex::directory_hash(std::uint64_t state_id) noexcept
+	{
+		state_id ^= state_id >> 30U;
+		state_id *= 0xbf58476d1ce4e5b9ULL;
+		state_id ^= state_id >> 27U;
+		state_id *= 0x94d049bb133111ebULL;
+		state_id ^= state_id >> 31U;
+		return static_cast<std::size_t>(state_id);
+	}
+
+	MultiwayExternalRowIndex::DirectoryEntry*
+	MultiwayExternalRowIndex::find_directory_entry(
+		std::vector<DirectoryEntry>& slots, std::uint64_t state_id) noexcept
+	{
+		if (state_id == 0U || slots.empty())
+			return nullptr;
+		const auto start = directory_hash(state_id) % slots.size();
+		const auto probe_limit = std::min(slots.size(), kDirectoryMaximumProbes);
+		for (std::size_t probe = 0U; probe < probe_limit; ++probe)
+		{
+			auto& entry = slots[(start + probe) % slots.size()];
+			if (entry.state_id == state_id)
+				return &entry;
+			if (entry.state_id == 0U)
+				return nullptr;
+		}
+		return nullptr;
+	}
+
+	const MultiwayExternalRowIndex::DirectoryEntry*
+	MultiwayExternalRowIndex::find_directory_entry(
+		const std::vector<DirectoryEntry>& slots, std::uint64_t state_id) noexcept
+	{
+		return find_directory_entry(const_cast<std::vector<DirectoryEntry>&>(slots), state_id);
+	}
+
+	bool MultiwayExternalRowIndex::insert_directory_entry(
+		std::vector<DirectoryEntry>& slots, std::size_t entry_limit,
+		std::size_t& entry_count, const DirectoryEntry& entry) noexcept
+	{
+		if (entry.state_id == 0U || slots.empty())
+			return false;
+		const auto start = directory_hash(entry.state_id) % slots.size();
+		const auto probe_limit = std::min(slots.size(), kDirectoryMaximumProbes);
+		for (std::size_t probe = 0U; probe < probe_limit; ++probe)
+		{
+			auto& candidate = slots[(start + probe) % slots.size()];
+			if (candidate.state_id == entry.state_id)
+			{
+				candidate = entry;
+				return true;
+			}
+			if (candidate.state_id == 0U)
+			{
+				if (entry_count >= entry_limit)
+					return false;
+				candidate = entry;
+				++entry_count;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void MultiwayExternalRowIndex::rebuild_directory()
+	{
+		if (resident_directory_.empty())
+			return;
+		struct RebuildContext
+		{
+			MultiwayExternalRowIndex* index;
+		};
+		RebuildContext context{ this };
+		const auto visit = [](void* raw, const MultiwayExternalRowBinding& binding) -> bool {
+			auto& index = *static_cast<RebuildContext*>(raw)->index;
+			const auto state_id = binding.public_state().value;
+			auto* entry = find_directory_entry(index.resident_directory_, state_id);
+			if (entry == nullptr)
+			{
+				DirectoryEntry fresh{};
+				fresh.state_id = state_id;
+				if (!insert_directory_entry(index.resident_directory_, index.resident_entry_limit_,
+						index.resident_entry_count_, fresh))
+					return true;
+				entry = find_directory_entry(index.resident_directory_, state_id);
+			}
+			const auto seat = static_cast<std::size_t>(binding.seat());
+			entry->seats[seat] = { binding.bucket_count(), binding.action_count(),
+				binding.first_page_id(), binding.page_count() };
+			entry->seat_mask |= static_cast<std::uint8_t>(1U << seat);
+			return true;
+		};
+		// Keep scanning after capacity is exhausted so visit_ordered_rows validates
+		// every durable state and absent-seat payload.
+		static_cast<void>(visit_ordered_rows(visit, &context));
+	}
+
+	void MultiwayExternalRowIndex::cache_durable_records(
+		const std::vector<MultiwayExternalRecord>& records) noexcept
+	{
+		for (std::size_t index = 1U; index < records.size(); ++index)
+		{
+			const auto& record = records[index];
+			if (record.key == 0U || record.payload.size() != 8U + 6U * 24U)
+				continue;
+			DirectoryEntry entry{};
+			entry.state_id = record.key;
+			for (std::size_t seat = 0U; seat < 6U; ++seat)
+			{
+				const auto slot = 8U + seat * 24U;
+				if (record.payload[slot] != 1U)
+					continue;
+				auto& row = entry.seats[seat];
+				row.action_count = record.payload[slot + 1U];
+				row.bucket_count = read_u32(record.payload.data() + slot + 4U);
+				row.first_page_id = read_u64(record.payload.data() + slot + 8U);
+				row.page_count = read_u32(record.payload.data() + slot + 16U);
+				entry.seat_mask |= static_cast<std::uint8_t>(1U << seat);
+			}
+			if (defer_directory_publication_)
+			{
+				if (!insert_directory_entry(staged_directory_, staged_entry_limit_,
+						staged_entry_count_, entry))
+				{
+					static_cast<void>(insert_directory_entry(resident_directory_,
+						resident_entry_limit_, resident_entry_count_, entry));
+				}
+			}
+			else
+				static_cast<void>(insert_directory_entry(resident_directory_, resident_entry_limit_,
+					resident_entry_count_, entry));
+		}
+		if (defer_directory_publication_)
+			staged_directory_pending_ = true;
+	}
+
+	std::uint8_t MultiwayExternalRowIndex::lookup_cached(
+		std::uint64_t state_id, std::int32_t seat,
+		MultiwayExternalRowMetadata& output, bool include_staged) const noexcept
+	{
+		if (directory_invalid_)
+			return 0U;
+		const DirectoryEntry* entry = nullptr;
+		if (include_staged)
+			entry = find_directory_entry(staged_directory_, state_id);
+		if (entry == nullptr)
+			entry = find_directory_entry(resident_directory_, state_id);
+		if (entry == nullptr)
+			return 0U;
+		if ((entry->seat_mask & static_cast<std::uint8_t>(1U << seat)) == 0U)
+			return 1U;
+		output = entry->seats[static_cast<std::size_t>(seat)];
+		return 2U;
+	}
+
+	void MultiwayExternalRowIndex::publish_staged_directory() noexcept
+	{
+		if (!defer_directory_publication_ || !staged_directory_pending_)
+			return;
+		for (const auto& entry : staged_directory_)
+			if (entry.state_id != 0U)
+				static_cast<void>(insert_directory_entry(resident_directory_,
+					resident_entry_limit_, resident_entry_count_, entry));
+		std::fill(staged_directory_.begin(), staged_directory_.end(), DirectoryEntry{});
+		staged_entry_count_ = 0U;
+		staged_directory_pending_ = false;
 	}
 
 	void MultiwayExternalRowIndex::append_batch(std::uint64_t batch_number,
@@ -163,9 +364,57 @@ namespace texas::solver::multiway
 		for (unsigned shift = 0U; shift < 64U; shift += 8U)
 			allocator_payload[8U + shift / 8U] = static_cast<std::uint8_t>(candidate_next_page_id >> shift);
 		records.insert(records.begin(), { 0U, std::move(allocator_payload) });
-		store_.append_batch(batch_number, merge_fingerprint, records);
+		try
+		{
+			store_.append_batch(batch_number, merge_fingerprint, records);
+		}
+		catch (...)
+		{
+			directory_invalid_ = true;
+			throw;
+		}
 		next_page_id = candidate_next_page_id;
 		next_page_id_ = candidate_next_page_id;
+		cache_durable_records(records);
+	}
+
+	void MultiwayExternalRowIndex::compact(bool retain_input_runs)
+	{
+		try
+		{
+			store_.compact(retain_input_runs);
+		}
+		catch (...)
+		{
+			directory_invalid_ = true;
+			throw;
+		}
+	}
+
+	void MultiwayExternalRowIndex::compact_batch_runs(std::uint64_t base_generation)
+	{
+		try
+		{
+			store_.compact_batch_runs(base_generation);
+		}
+		catch (...)
+		{
+			directory_invalid_ = true;
+			throw;
+		}
+	}
+
+	void MultiwayExternalRowIndex::reclaim_orphans()
+	{
+		try
+		{
+			store_.reclaim_orphans();
+		}
+		catch (...)
+		{
+			directory_invalid_ = true;
+			throw;
+		}
 	}
 
 	bool MultiwayExternalRowIndex::lookup(MultiwayPublicStateId state,
@@ -173,8 +422,19 @@ namespace texas::solver::multiway
 	{
 		if (state.value == 0U || seat < 0 || seat >= 6)
 			return false;
+		if (defer_directory_publication_ && staged_directory_pending_)
+			throw std::logic_error("external row committed lookup is unavailable before aggregate publication");
+		const auto cached = lookup_cached(state.value, seat, output, false);
+		if (cached != 0U)
+			return cached == 2U;
+		return lookup_durable(state.value, seat, output);
+	}
+
+	bool MultiwayExternalRowIndex::lookup_durable(std::uint64_t state_id,
+		std::int32_t seat, MultiwayExternalRowMetadata& output) const
+	{
 		std::array<std::uint8_t, 8U + 6U * 24U> payload{};
-		if (!store_.lookup_detailed(state.value, payload.data(), payload.size()))
+		if (!store_.lookup_detailed(state_id, payload.data(), payload.size()))
 			return false;
 		if (payload.size() != 8U + 6U * 24U || read_u32(payload.data()) != 0x3152574dU || read_u32(payload.data() + 4U) != 1U)
 			throw std::invalid_argument("external row metadata record schema is invalid");
@@ -195,9 +455,36 @@ namespace texas::solver::multiway
 		return true;
 	}
 
+	bool MultiwayExternalRowIndex::lookup_for_coordinator(MultiwayPublicStateId state,
+		std::int32_t seat, MultiwayExternalRowMetadata& output) const
+	{
+		if (state.value == 0U || seat < 0 || seat >= 6)
+			return false;
+		const auto cached = lookup_cached(state.value, seat, output, true);
+		if (cached != 0U)
+			return cached == 2U;
+		return lookup_durable(state.value, seat, output);
+	}
+
 	void MultiwayExternalRowIndex::lookup_rows(
 		const std::vector<MultiwaySparseRowShape>& rows,
 		std::vector<MultiwayExternalRowMetadata>& output) const
+	{
+		if (defer_directory_publication_ && staged_directory_pending_)
+			throw std::logic_error("external row committed lookup is unavailable before aggregate publication");
+		lookup_rows_impl(rows, output, false);
+	}
+
+	void MultiwayExternalRowIndex::lookup_rows_for_coordinator(
+		const std::vector<MultiwaySparseRowShape>& rows,
+		std::vector<MultiwayExternalRowMetadata>& output) const
+	{
+		lookup_rows_impl(rows, output, true);
+	}
+
+	void MultiwayExternalRowIndex::lookup_rows_impl(
+		const std::vector<MultiwaySparseRowShape>& rows,
+		std::vector<MultiwayExternalRowMetadata>& output, bool include_staged) const
 	{
 #pragma pack(push, 8)
 		struct Query
@@ -225,8 +512,14 @@ namespace texas::solver::multiway
 		std::vector<std::uint64_t> sorted_state_ids;
 		sorted_state_ids.reserve(queries.size());
 		for (const auto& query : queries)
+		{
+			const auto cached = lookup_cached(query.state_id, query.seat,
+				output[query.row_index], include_staged);
+			if (cached != 0U)
+				continue;
 			if (sorted_state_ids.empty() || sorted_state_ids.back() != query.state_id)
 				sorted_state_ids.push_back(query.state_id);
+		}
 		if (sorted_state_ids.empty())
 			return;
 

@@ -112,6 +112,25 @@ namespace
 		return result;
 	}
 
+	std::pair<std::uint64_t, std::uint64_t> row_directory_collision(std::size_t slots)
+	{
+		std::vector<std::uint64_t> first_by_slot(slots, 0U);
+		for (std::uint64_t state_id = 1U; state_id < 100000U; ++state_id)
+		{
+			auto hash = state_id;
+			hash ^= hash >> 30U;
+			hash *= 0xbf58476d1ce4e5b9ULL;
+			hash ^= hash >> 27U;
+			hash *= 0x94d049bb133111ebULL;
+			hash ^= hash >> 31U;
+			const auto slot = static_cast<std::size_t>(hash % slots);
+			if (first_by_slot[slot] != 0U)
+				return { first_by_slot[slot], state_id };
+			first_by_slot[slot] = state_id;
+		}
+		throw std::runtime_error("test could not find a row-directory collision");
+	}
+
 #pragma pack(push, 8)
 	struct OrderedRecordCapture
 	{
@@ -2248,6 +2267,129 @@ TEST_CASE(multiway_external_row_index_preserves_full_ids_and_deterministic_page_
 	EXPECT_EQ(ordered_rows.state_ids[4], 25U);
 	EXPECT_EQ(ordered_rows.state_ids[5], 30U);
 	EXPECT_EQ(ordered_rows.rows[1].bucket_count, 17U);
+}
+
+TEST_CASE(multiway_external_row_directory_caches_full_states_and_falls_back_when_bounded)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	constexpr std::uint64_t directory_budget = 4096U;
+	const auto capacity = MultiwayExternalRowIndex::directory_capacity_for_budgets(
+		directory_budget, 0U);
+	EXPECT_TRUE(capacity.resident_slots > 1U);
+	EXPECT_TRUE(capacity.resident_bytes <= directory_budget);
+	const auto maximum_capacity = MultiwayExternalRowIndex::directory_capacity_for_budgets(
+		std::numeric_limits<std::uint64_t>::max(), std::numeric_limits<std::uint64_t>::max());
+	EXPECT_TRUE(maximum_capacity.resident_bytes <= std::numeric_limits<std::uint64_t>::max());
+	EXPECT_TRUE(maximum_capacity.staged_bytes <= std::numeric_limits<std::uint64_t>::max());
+	const auto collision = row_directory_collision(capacity.resident_slots);
+	std::vector<MultiwaySparseRowShape> admission = {
+		{ { { collision.first }, 0 }, 3U, 2U },
+		{ { { collision.second }, 1 }, 4U, 1U },
+	};
+	for (std::int32_t seat = 0; seat < 6; ++seat)
+		admission.push_back({ { { 500U }, seat }, static_cast<std::uint32_t>(seat + 1), 2U });
+	admission.push_back({ { { 600U }, 2 }, 7U, 1U });
+	for (std::uint64_t state_id = 1000U; state_id < 1040U; ++state_id)
+		admission.push_back({ { { state_id }, 0 }, 1U, 1U });
+	MultiwayExternalRowIndex rows(config(directory.path()), 16U, directory_budget);
+	std::uint64_t next_page_id = 1U;
+	rows.append_batch(1U, 0x811U,
+		std::vector<MultiwaySparseRowShape>(admission.begin(), admission.begin() + 8), next_page_id);
+	rows.append_batch(2U, 0x812U,
+		std::vector<MultiwaySparseRowShape>(admission.begin() + 8, admission.begin() + 28), next_page_id);
+	rows.append_batch(3U, 0x813U,
+		std::vector<MultiwaySparseRowShape>(admission.begin() + 28, admission.begin() + 48), next_page_id);
+	rows.append_batch(4U, 0x814U,
+		std::vector<MultiwaySparseRowShape>(admission.begin() + 48, admission.end()), next_page_id);
+	MultiwayExternalRowMetadata metadata{};
+	EXPECT_TRUE(rows.lookup({ collision.first }, 0, metadata));
+	EXPECT_TRUE(rows.lookup({ collision.second }, 1, metadata));
+	for (std::int32_t seat = 0; seat < 6; ++seat)
+	{
+		EXPECT_TRUE(rows.lookup({ 500U }, seat, metadata));
+		EXPECT_EQ(metadata.bucket_count, static_cast<std::uint32_t>(seat + 1));
+	}
+	EXPECT_TRUE(!rows.lookup({ 500U }, 6, metadata));
+	EXPECT_TRUE(rows.lookup({ 600U }, 2, metadata));
+	EXPECT_TRUE(!rows.lookup({ 600U }, 1, metadata));
+	for (std::uint64_t state_id = 1000U; state_id < 1040U; ++state_id)
+		EXPECT_TRUE(rows.lookup({ state_id }, 0, metadata));
+	EXPECT_TRUE(rows.stats().lookups > 0U);
+
+	rows.append_batch(5U, 0x815U, { { { { 600U }, 1 }, 9U, 3U } }, next_page_id);
+	rows.append_batch(6U, 0x816U, { { { { 600U }, 3 }, 11U, 1U } }, next_page_id);
+	EXPECT_TRUE(rows.lookup({ 600U }, 1, metadata));
+	EXPECT_EQ(metadata.bucket_count, 9U);
+	EXPECT_TRUE(rows.lookup({ 600U }, 2, metadata));
+	EXPECT_EQ(metadata.bucket_count, 7U);
+	EXPECT_TRUE(rows.lookup({ 600U }, 3, metadata));
+	EXPECT_EQ(metadata.bucket_count, 11U);
+	const std::vector<MultiwaySparseRowShape> queries = {
+		{ { { collision.first }, 0 }, 0U, 0U },
+		{ { { 500U }, 5 }, 0U, 0U },
+		{ { { 600U }, 1 }, 0U, 0U },
+		{ { { 600U }, 4 }, 0U, 0U },
+		{ { { 1039U }, 0 }, 0U, 0U },
+		{ { { 999999U }, 0 }, 0U, 0U },
+	};
+	std::vector<MultiwayExternalRowMetadata> bulk_metadata;
+	rows.lookup_rows(queries, bulk_metadata);
+	EXPECT_EQ(bulk_metadata.size(), queries.size());
+	for (std::size_t index = 0U; index < queries.size(); ++index)
+	{
+		MultiwayExternalRowMetadata scalar_metadata{};
+		EXPECT_EQ(rows.lookup(queries[index].infoset.public_state,
+			queries[index].infoset.seat, scalar_metadata), bulk_metadata[index].bucket_count != 0U);
+		EXPECT_EQ(scalar_metadata.bucket_count, bulk_metadata[index].bucket_count);
+		EXPECT_EQ(scalar_metadata.action_count, bulk_metadata[index].action_count);
+		EXPECT_EQ(scalar_metadata.first_page_id, bulk_metadata[index].first_page_id);
+		EXPECT_EQ(scalar_metadata.page_count, bulk_metadata[index].page_count);
+	}
+}
+
+TEST_CASE(multiway_external_row_directory_stages_publishes_and_reconstructs)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	constexpr std::uint64_t directory_budget = 4096U;
+	MultiwayExternalRowMetadata metadata{};
+	{
+		MultiwayExternalRowIndex rows(config(directory.path()), 16U, directory_budget,
+			directory_budget, true);
+		std::uint64_t next_page_id = 1U;
+		rows.append_batch(1U, 0x821U, { { { { 700U }, 0 }, 5U, 2U } }, next_page_id);
+		EXPECT_THROW(rows.lookup({ 700U }, 0, metadata), std::logic_error);
+		EXPECT_TRUE(rows.lookup_for_coordinator({ 700U }, 0, metadata));
+		EXPECT_TRUE(!rows.lookup_for_coordinator({ 700U }, 5, metadata));
+		rows.publish_staged_directory();
+		EXPECT_TRUE(rows.lookup({ 700U }, 0, metadata));
+		rows.append_batch(2U, 0x822U, { { { { 700U }, 5 }, 3U, 1U } }, next_page_id);
+		EXPECT_THROW(rows.lookup({ 700U }, 0, metadata), std::logic_error);
+		EXPECT_TRUE(rows.lookup_for_coordinator({ 700U }, 0, metadata));
+		EXPECT_TRUE(rows.lookup_for_coordinator({ 700U }, 5, metadata));
+		rows.publish_staged_directory();
+		EXPECT_TRUE(rows.lookup({ 700U }, 0, metadata));
+		EXPECT_TRUE(rows.lookup({ 700U }, 5, metadata));
+		EXPECT_TRUE(!rows.lookup({ 700U }, 4, metadata));
+		std::vector<MultiwaySparseRowShape> overflow_rows;
+		for (std::uint64_t state_id = 800U; state_id < 825U; ++state_id)
+			overflow_rows.push_back({ { { state_id }, 0 }, 1U, 1U });
+		rows.append_batch(3U, 0x823U,
+			std::vector<MultiwaySparseRowShape>(overflow_rows.begin(), overflow_rows.begin() + 20), next_page_id);
+		rows.append_batch(4U, 0x824U,
+			std::vector<MultiwaySparseRowShape>(overflow_rows.begin() + 20, overflow_rows.end()), next_page_id);
+		EXPECT_TRUE(rows.lookup_for_coordinator({ 800U }, 0, metadata));
+		EXPECT_TRUE(rows.lookup_for_coordinator({ 824U }, 0, metadata));
+		rows.publish_staged_directory();
+		for (std::uint64_t state_id = 800U; state_id < 825U; ++state_id)
+			EXPECT_TRUE(rows.lookup({ state_id }, 0, metadata));
+	}
+
+	MultiwayExternalRowIndex reopened(config(directory.path()), 16U, directory_budget);
+	EXPECT_TRUE(reopened.lookup({ 700U }, 0, metadata));
+	EXPECT_TRUE(reopened.lookup({ 700U }, 5, metadata));
+	EXPECT_TRUE(!reopened.lookup({ 700U }, 4, metadata));
 }
 
 TEST_CASE(multiway_external_compact_pages_batch_capacity_and_abort)
