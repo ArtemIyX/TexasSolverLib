@@ -2,6 +2,7 @@
 #include "solver/multiway/abstraction/multiway_public_builder.hpp"
 #include "solver/multiway/workflow/multiway_training_report.hpp"
 #include "solver/multiway/workflow/multiway_evidence.hpp"
+#include "solver/multiway/engine/multiway_allocation_probe.hpp"
 #include "test_harness.hpp"
 
 #include <filesystem>
@@ -484,7 +485,7 @@ TEST_CASE(multiway_training_report_preserves_discard_telemetry)
 	EXPECT_TRUE(text.find("\"export_disk_gate_available_free_bytes\": 1000") != std::string::npos);
 	EXPECT_TRUE(text.find("\"requested_worker_count\": 16") != std::string::npos);
 	EXPECT_TRUE(text.find("\"memory_preflight_estimate_bytes\": 999") != std::string::npos);
-	EXPECT_TRUE(text.find("\"memory_estimate_schema_version\": 3") != std::string::npos);
+	EXPECT_TRUE(text.find("\"memory_estimate_schema_version\": 4") != std::string::npos);
 	EXPECT_TRUE(text.find("\"memory_estimated_private_peak_bytes\": 888") != std::string::npos);
 	EXPECT_TRUE(text.find("\"memory_estimated_working_set_peak_bytes\": 999") != std::string::npos);
 	EXPECT_TRUE(text.find("\"compact_reallocation_peak_bytes\": 334") != std::string::npos);
@@ -541,7 +542,7 @@ TEST_CASE(multiway_training_report_preserves_discard_telemetry)
 	EXPECT_TRUE(text.find("\"phase\": \"process_start\"") != std::string::npos);
 	EXPECT_TRUE(text.find("\"phase\": \"after_export\"") != std::string::npos);
 	EXPECT_TRUE(text.find("\"private_committed\": false") != std::string::npos);
-	EXPECT_TRUE(text.find("\"memory_subsystems_schema_version\": 1") != std::string::npos);
+	EXPECT_TRUE(text.find("\"memory_subsystems_schema_version\": 2") != std::string::npos);
 	EXPECT_TRUE(text.find("\"memory_subsystems\": {\"enabled\": true") != std::string::npos);
 	EXPECT_TRUE(text.find("\"public_catalog_nested_payloads\":") != std::string::npos);
 	EXPECT_TRUE(text.find("\"workers\": [{") != std::string::npos);
@@ -594,6 +595,65 @@ TEST_CASE(multiway_training_report_preserves_discard_telemetry)
 	EXPECT_TRUE(text.find("\"parent_transition_action_history_prefix_elements\": 31") != std::string::npos);
 	EXPECT_TRUE(text.find("\"parent_transition_action_menu_probes\": 32") != std::string::npos);
 	std::filesystem::remove(path);
+}
+
+TEST_CASE(multiway_lookup_audit_borrowed_view_matches_descriptor_without_allocations)
+{
+	using namespace texas::solver::multiway;
+	MultiwayPublicStateDescriptor state;
+	state.id = { 123U };
+	state.canonical_history_id = 456U;
+	state.board = { 2U, 7U, 12U, 17U };
+	state.betting.stacks = { 900, 800 };
+	state.betting.contributions = { 100, 200 };
+	state.betting.street_contributions = { 100, 200 };
+	state.betting.folded = { false, false };
+	state.betting.all_in = { false, false };
+	state.betting.may_raise = { true, false };
+	state.betting.pending = { true, false };
+	state.betting.has_acted = { false, true };
+	state.betting.bet_faced_when_acted = { 0, 100 };
+	state.betting.current_player = 0;
+	state.betting.last_aggressor = 1;
+	state.betting.current_bet = 200;
+	state.betting.last_full_raise_size = 100;
+	state.betting.big_blind = 100;
+	state.betting.street = texas::core::Street::Turn;
+	MultiwayActionDescriptor action;
+	action.action = texas::games::multiway::MultiwayAction::Call;
+	action.target_street_contribution = 200;
+	action.action_menu_id = 77U;
+	state.history.push_back({ 1, action });
+	state.legal_actions.push_back(action);
+	state.id = { MultiwayPublicBuilder::stable_public_state_id(
+		state.betting, state.board, state.history, state.legal_actions) };
+	const auto dynamic_view = MultiwayPublicBuilder::view_of(state);
+	const auto fixed_betting = make_multiway_fixed_state(state.betting);
+	auto fixed_view = dynamic_view;
+	fixed_view.betting = nullptr;
+	fixed_view.fixed_betting = &fixed_betting;
+
+	MultiwayBlueprintLookupAudit expected;
+	expected.set_diagnostic_sample_limit(1U, 1U);
+	expected.record(MultiwayBlueprintLookupStatus::Missing, { state.id, 1 }, 9U, 77U, 17U, &state);
+	MultiwayBlueprintLookupAudit actual;
+	actual.set_diagnostic_sample_limit(1U, 1U);
+	MultiwayAllocationProbe probe;
+	{
+		MultiwayAllocationProbeScope scope(probe);
+		actual.record_view(MultiwayBlueprintLookupStatus::Missing, { state.id, 1 }, 9U, 77U, 17U,
+			&fixed_view);
+	}
+	EXPECT_EQ(probe.snapshot().allocation_count, 0U);
+	EXPECT_EQ(probe.snapshot().allocated_bytes, 0U);
+	EXPECT_EQ(actual.fingerprint(), expected.fingerprint());
+	EXPECT_EQ(actual.diagnostic_samples().size(), std::size_t{ 1U });
+	EXPECT_TRUE(actual.diagnostic_samples()[0U].identity_context_complete);
+	EXPECT_EQ(actual.diagnostic_samples()[0U].reconstructed_public_state_id, state.id.value);
+	EXPECT_EQ(actual.diagnostic_samples()[0U].canonical_history_id, state.canonical_history_id);
+	EXPECT_EQ(actual.diagnostic_samples()[0U].history_stored_count, 1U);
+	EXPECT_EQ(actual.diagnostic_samples()[0U].legal_action_count, 1U);
+	EXPECT_EQ(actual.diagnostic_samples()[0U].board_count, 4U);
 }
 
 TEST_CASE(multiway_export_telemetry_validation_rejects_bad_schema_and_success_fields)

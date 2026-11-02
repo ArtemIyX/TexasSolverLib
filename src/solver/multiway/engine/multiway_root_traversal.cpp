@@ -270,6 +270,74 @@ namespace texas::solver::multiway
 		}
 	}
 
+void MultiwayTraversalFrame::copy_incoming_edge(const MultiwayPublicParentEdge& edge)
+{
+	if (edge.dealt_cards.size() > dealt_cards.size() ||
+		edge.transition_board.size() > transition_board.size())
+	{
+		throw std::length_error("multiway traversal parent edge exceeds fixed capacity");
+	}
+	incoming_kind = edge.kind;
+	incoming_action = edge.action;
+	dealt_card = edge.dealt_card;
+	dealt_card_count = static_cast<std::uint8_t>(edge.dealt_cards.size());
+	std::copy(edge.dealt_cards.begin(), edge.dealt_cards.end(), dealt_cards.begin());
+	transition_board_count = static_cast<std::uint8_t>(edge.transition_board.size());
+	std::copy(edge.transition_board.begin(), edge.transition_board.end(), transition_board.begin());
+}
+
+void MultiwayTraversalFrame::write_incoming_edge(MultiwayPublicParentEdge& edge) const
+{
+	edge.kind = incoming_kind;
+	edge.action = incoming_action;
+	edge.dealt_card = dealt_card;
+	edge.dealt_cards.clear();
+	edge.transition_board.clear();
+	if (dealt_card_count != 0U)
+		edge.dealt_cards.assign(dealt_cards.begin(), dealt_cards.begin() + dealt_card_count);
+	if (transition_board_count != 0U)
+		edge.transition_board.assign(transition_board.begin(), transition_board.begin() + transition_board_count);
+}
+
+MultiwayPublicStateView MultiwayTraversalFrame::view(
+	const std::vector<MultiwayPublicHistoryEntry>& history,
+	const MultiwayPublicParentEdge& edge) const noexcept
+{
+	return {
+		&id,
+		&parent_id,
+		&edge,
+		&canonical_history_id,
+		nullptr,
+		&betting,
+		board.data(),
+		board_count,
+		&board_runout,
+		history.data(),
+		history_count,
+		legal_actions.data(),
+		legal_action_count,
+	};
+}
+
+MultiwayPublicStateDescriptor MultiwayTraversalFrame::materialize(
+	const std::vector<MultiwayPublicHistoryEntry>& history,
+	MultiwayPublicParentEdge& edge) const
+{
+	write_incoming_edge(edge);
+	return MultiwayPublicBuilder::materialize(view(history, edge));
+}
+
+void MultiwayTraversalFrame::refresh_identity(
+	const std::vector<MultiwayPublicHistoryEntry>& history,
+	MultiwayPublicParentEdge& edge)
+{
+	write_incoming_edge(edge);
+	const auto state_view = view(history, edge);
+	canonical_history_id = MultiwayPublicBuilder::stable_history_id(state_view);
+	id.value = MultiwayPublicBuilder::stable_public_state_id(state_view);
+}
+
 #pragma pack(push, 8)
 	struct MultiwayRootExternalSamplingTraversal::TraversalContext
 	{
@@ -297,6 +365,13 @@ namespace texas::solver::multiway
 		std::size_t cached_bucket_board_size = 0U;
 		std::vector<MultiwayActionDescriptor>* action_menu_scratch = nullptr;
 		MultiwayDiscoveryStream* discovery_stream = nullptr;
+		std::array<MultiwayTraversalFrame, MULTIWAY_MAX_TRAVERSAL_FRAMES>* state_frames = nullptr;
+		std::vector<MultiwayPublicHistoryEntry> history_scratch;
+		std::vector<MultiwayActionDescriptor> action_menu_buffer;
+		std::vector<std::uint8_t> board_scratch;
+		MultiwayPublicParentEdge edge_scratch;
+		MultiwayBettingSnapshot leaf_betting_scratch;
+		std::vector<std::uint8_t> leaf_board_scratch;
 		bool accepted = true;
 	};
 #pragma pack(pop)
@@ -304,10 +379,11 @@ namespace texas::solver::multiway
 #pragma pack(push, 8)
 	struct MultiwayRootExternalSamplingTraversal::DecisionNodeContext
 	{
-		const MultiwayPublicStateDescriptor* state = nullptr;
+		const MultiwayTraversalFrame* state = nullptr;
 		TraversalContext* traversal = nullptr;
 		std::uint32_t decision_depth = 0U;
 		std::uint32_t public_chance_depth = 0U;
+		std::size_t frame_index = 0U;
 		PlayerId actor = -1;
 		std::size_t action_count = 0U;
 		std::uint32_t bucket = 0U;
@@ -322,11 +398,72 @@ namespace texas::solver::multiway
 	};
 #pragma pack(pop)
 
+namespace
+{
+	void reserve_snapshot_storage(MultiwayBettingSnapshot& snapshot, std::size_t seat_capacity)
+	{
+		snapshot.stacks.reserve(seat_capacity);
+		snapshot.contributions.reserve(seat_capacity);
+		snapshot.street_contributions.reserve(seat_capacity);
+		snapshot.folded.reserve(seat_capacity);
+		snapshot.all_in.reserve(seat_capacity);
+		snapshot.may_raise.reserve(seat_capacity);
+		snapshot.pending.reserve(seat_capacity);
+		snapshot.has_acted.reserve(seat_capacity);
+		snapshot.bet_faced_when_acted.reserve(seat_capacity);
+	}
+
+	void copy_fixed_betting_to_snapshot(
+		const MultiwayFixedState& fixed,
+		MultiwayBettingSnapshot& snapshot)
+	{
+		const auto seat_count = static_cast<std::size_t>(fixed.seat_count);
+		snapshot.stacks.resize(seat_count);
+		snapshot.contributions.resize(seat_count);
+		snapshot.street_contributions.resize(seat_count);
+		snapshot.folded.resize(seat_count);
+		snapshot.all_in.resize(seat_count);
+		snapshot.may_raise.resize(seat_count);
+		snapshot.pending.resize(seat_count);
+		snapshot.has_acted.resize(seat_count);
+		snapshot.bet_faced_when_acted.resize(seat_count);
+		for (std::size_t seat = 0U; seat < seat_count; ++seat)
+		{
+			snapshot.stacks[seat] = fixed.stacks[seat];
+			snapshot.contributions[seat] = fixed.contributions[seat];
+			snapshot.street_contributions[seat] = fixed.street_contributions[seat];
+			snapshot.folded[seat] = fixed.folded[seat];
+			snapshot.all_in[seat] = fixed.all_in[seat];
+			snapshot.may_raise[seat] = fixed.may_raise[seat];
+			snapshot.pending[seat] = fixed.pending[seat];
+			snapshot.has_acted[seat] = fixed.has_acted[seat];
+			snapshot.bet_faced_when_acted[seat] = fixed.bet_faced_when_acted[seat];
+		}
+		snapshot.current_player = fixed.current_player;
+		snapshot.last_aggressor = fixed.last_aggressor;
+		snapshot.current_bet = fixed.current_bet;
+		snapshot.last_full_raise_size = fixed.last_full_raise_size;
+		snapshot.big_blind = fixed.big_blind;
+		snapshot.street = fixed.street;
+	}
+
+	struct ScopedHistorySize
+	{
+		std::vector<MultiwayPublicHistoryEntry>& history;
+		std::size_t saved_size;
+		~ScopedHistorySize() { history.resize(saved_size); }
+	};
+} // namespace
+
 	Value MultiwayRootExternalSamplingTraversal::evaluate_leaf(
-		const MultiwayPublicStateDescriptor& state,
+		const MultiwayTraversalFrame& frame,
 		TraversalContext& context) const
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.evaluate_leaf");
+		copy_fixed_betting_to_snapshot(frame.betting, context.leaf_betting_scratch);
+		context.leaf_board_scratch.assign(frame.board.begin(), frame.board.begin() + frame.board_count);
+		const auto& betting = context.leaf_betting_scratch;
+		const auto& board = context.leaf_board_scratch;
 		if (context.discovery_stream != nullptr)
 			context.discovery_stream->record_leaf_visit();
 		else
@@ -335,19 +472,19 @@ namespace texas::solver::multiway
 		{
 			throw std::logic_error("multiway recursive traversal requires a leaf evaluator at its boundary");
 		}
-		const auto actor = state.betting.current_player >= 0 ? state.betting.current_player : context.traverser;
+		const auto actor = betting.current_player >= 0 ? betting.current_player : context.traverser;
 		const auto hole = context.terminal->sampled_hole(*context.deal, actor);
 		std::uint32_t bucket = 0U;
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.evaluate_leaf.bucket_lookup");
 			bucket = future_bucket_artifact_ != nullptr
-				? future_bucket_artifact_->lookup(state.betting.street, state.board, hole)
-				: buckets_->lookup(state.betting.street, state.board, hole);
+				? future_bucket_artifact_->lookup(betting.street, board, hole)
+				: buckets_->lookup(betting.street, board, hole);
 		}
 		const MultiwayContinuationSelectionKey continuation_key = {
-			state.id,
+			frame.id,
 			actor,
-			state.betting.street,
+			betting.street,
 			bucket,
 			root_->action_abstraction_version,
 			root_->leaf_model_version,
@@ -355,10 +492,10 @@ namespace texas::solver::multiway
 		MultiwaySearchProfileScope profile_scope(
 			context.profile, MultiwaySearchProfileStage::ContinuationLeaf);
 		const MultiwayLeafEvaluationRequest request = {
-			&state.betting,
-			&state.board,
+			&betting,
+			&board,
 			context.traverser,
-			state.id,
+			frame.id,
 			actor,
 			bucket,
 			root_->action_abstraction_version,
@@ -440,11 +577,11 @@ namespace texas::solver::multiway
 		if (!context.accepted)
 			return false;
 		const auto actor = state.betting.current_player;
-		if (actor < 0 || state.legal_actions.empty())
+		if (actor < 0 || state.legal_action_count == 0U)
 		{
 			throw std::logic_error("multiway recursive traversal requires a decision state");
 		}
-		const auto action_count = state.legal_actions.size();
+		const auto action_count = static_cast<std::size_t>(state.legal_action_count);
 		if (action_count > MULTIWAY_MAX_TRAVERSAL_ACTIONS)
 		{
 			throw std::length_error("multiway traversal action menu exceeds the compact traversal limit");
@@ -464,18 +601,24 @@ namespace texas::solver::multiway
 			}
 			else
 			{
-				const bool cache_hit = context.cached_bucket_table != nullptr && context.cached_bucket_street == state.betting.street && context.cached_bucket_board_size == state.board.size() && std::equal(state.board.begin(), state.board.end(), context.cached_bucket_board.begin());
+				const bool cache_hit = context.cached_bucket_table != nullptr &&
+					context.cached_bucket_street == state.betting.street &&
+					context.cached_bucket_board_size == state.board_count &&
+					std::equal(state.board.begin(), state.board.begin() + state.board_count,
+						context.cached_bucket_board.begin());
 				if (cache_hit)
 				{
 					table_ptr = context.cached_bucket_table;
 				}
 				else
 				{
-					table_ptr = &buckets_->table(state.betting.street, state.board);
+					context.board_scratch.assign(state.board.begin(), state.board.begin() + state.board_count);
+					table_ptr = &buckets_->table(state.betting.street, context.board_scratch);
 					context.cached_bucket_table = table_ptr;
 					context.cached_bucket_street = state.betting.street;
-					context.cached_bucket_board_size = state.board.size();
-					std::copy(state.board.begin(), state.board.end(), context.cached_bucket_board.begin());
+					context.cached_bucket_board_size = state.board_count;
+					std::copy(state.board.begin(), state.board.begin() + state.board_count,
+						context.cached_bucket_board.begin());
 				}
 				blueprint_bucket = table_ptr->lookup(sampled_hole);
 			}
@@ -561,8 +704,11 @@ namespace texas::solver::multiway
 				? lookup
 				: blueprint_policy_->strategy_into(
 					  infoset, blueprint_bucket, state.legal_actions.data(), action_count, strategy.data());
-			context.lookup_audit->record(audited_lookup, infoset, blueprint_bucket,
-				state.legal_actions.front().action_menu_id, context.trajectory_id, &state);
+			state.write_incoming_edge(context.edge_scratch);
+			const auto diagnostic_state = state.view(
+				context.history_scratch, context.edge_scratch);
+			context.lookup_audit->record_view(audited_lookup, infoset, blueprint_bucket,
+				state.legal_actions[0].action_menu_id, context.trajectory_id, &diagnostic_state);
 		}
 		if (lookup != MultiwayBlueprintLookupStatus::Hit && row_was_admitted)
 		{
@@ -593,7 +739,7 @@ namespace texas::solver::multiway
 	{
 		const auto& state = *decision.state;
 		const auto action_count = decision.action_count;
-		const auto betting_state = make_multiway_fixed_state(state.betting);
+		const auto betting_state = state.betting;
 		auto& successors = decision.successors;
 		for (std::size_t action = 0U; action < action_count; ++action)
 		{
@@ -669,47 +815,63 @@ namespace texas::solver::multiway
 		auto& context = *decision.traversal;
 		const auto decision_depth = decision.decision_depth;
 		const auto public_chance_depth = decision.public_chance_depth;
+		const auto child_frame_index = decision.frame_index + 1U;
+		if (child_frame_index >= context.state_frames->size())
+			throw std::length_error("multiway traversal state frame capacity was exceeded");
 		const auto& successors = decision.successors;
 		const auto& next = *successors[action];
-		std::array<MultiwayActionDescriptor, MULTIWAY_MAX_TRAVERSAL_ACTIONS> child_actions{};
-		std::size_t child_action_count = 0U;
+		auto& action_menu = context.action_menu_scratch != nullptr
+			? *context.action_menu_scratch
+			: context.action_menu_buffer;
+		action_menu.clear();
 		if (next.current_player >= 0)
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_decision.action_menu_buffer");
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::ActionMenuGeneration);
-			std::vector<MultiwayActionDescriptor> local_action_menu;
-			auto& action_menu = context.action_menu_scratch != nullptr
-				? *context.action_menu_scratch
-				: local_action_menu;
 			action_abstraction_->make_legal_actions_into(
-				make_multiway_betting_snapshot(next), {}, action_menu);
+				next, {}, action_menu);
 			if (action_menu.size() > MULTIWAY_MAX_TRAVERSAL_ACTIONS)
 			{
 				throw std::length_error(
 					"multiway generated action menu exceeds the compact traversal limit");
 			}
-			child_action_count = action_menu.size();
-			std::copy(action_menu.begin(), action_menu.end(), child_actions.begin());
 		}
-		MultiwayPublicStateDescriptor child;
+		const auto history_mark = context.history_scratch.size();
+		if (history_mark != state.history_count || history_mark >= context.history_scratch.capacity())
+			throw std::length_error("multiway traversal history scratch capacity was exceeded");
+		ScopedHistorySize restore_history{ context.history_scratch, history_mark };
+		const auto& selected_action = state.legal_actions[action];
+		context.history_scratch.push_back({ decision.actor, selected_action });
+		context.history_scratch.back().action.action_index = 0U;
+		auto& child = (*context.state_frames)[child_frame_index];
+		child = {};
+		child.parent_id = state.id;
+		child.incoming_kind = MultiwayPublicParentEdgeKind::BettingAction;
+		child.incoming_action = selected_action;
+		child.betting = next;
+		child.board = state.board;
+		child.board_count = state.board_count;
+		child.board_runout = {
+			static_cast<std::uint8_t>(5U - child.board_count),
+			next.next_node_kind() == MultiwayNextNodeKind::BoardRunout,
+		};
+		child.history_count = context.history_scratch.size();
+		child.legal_action_count = static_cast<std::uint8_t>(action_menu.size());
+		std::copy(action_menu.begin(), action_menu.end(), child.legal_actions.begin());
+		child.refresh_identity(context.history_scratch, context.edge_scratch);
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_decision.public_descriptor_build");
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::PublicGraphAdmission);
-			child = MultiwayPublicBuilder::make_action_child(
-				state,
-				static_cast<std::uint32_t>(action),
-				make_multiway_betting_snapshot(next),
-				child_actions.data(),
-				child_action_count);
+			auto public_child = child.materialize(context.history_scratch, context.edge_scratch);
 			if (context.discovery_stream != nullptr)
 			{
-				if (!context.discovery_stream->try_append_public_state(child))
+				if (!context.discovery_stream->try_append_public_state(public_child))
 					context.accepted = false;
 			}
 			else
-				coordinator_->admit_public_state(child);
+				coordinator_->admit_public_state(public_child);
 		}
 		if (next.next_node_kind() == MultiwayNextNodeKind::FoldTerminal || next.next_node_kind() == MultiwayNextNodeKind::ShowdownTerminal)
 		{
@@ -719,21 +881,23 @@ namespace texas::solver::multiway
 				coordinator_->record_terminal_visit();
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::TerminalSettlement);
+			child.write_incoming_edge(context.edge_scratch);
+			const auto public_child = child.view(context.history_scratch, context.edge_scratch);
 			return context.terminal->resolve_admitted_terminal_value(
-				child, *context.deal, context.traverser);
+				public_child, *context.deal, context.traverser);
 		}
 		const auto next_depth = decision_depth + 1U;
 		if (next.current_player >= 0 && next.street == state.betting.street && next_depth < max_decision_depth_)
 		{
-			return traverse_decision(child, next_depth, public_chance_depth, context);
+			return traverse_decision(child, next_depth, public_chance_depth, child_frame_index, context);
 		}
 		if (next.next_node_kind() == MultiwayNextNodeKind::BoardRunout)
 		{
-			return traverse_public_chance(child, next_depth, public_chance_depth, context);
+			return traverse_public_chance(child, next_depth, public_chance_depth, child_frame_index, context);
 		}
 		if (next.next_node_kind() == MultiwayNextNodeKind::StreetTransition && public_chance_depth < max_public_chance_depth_)
 		{
-			return traverse_public_chance(child, next_depth, public_chance_depth, context);
+			return traverse_public_chance(child, next_depth, public_chance_depth, child_frame_index, context);
 		}
 		return evaluate_leaf(child, context);
 	}
@@ -816,9 +980,10 @@ namespace texas::solver::multiway
 	}
 
 	Value MultiwayRootExternalSamplingTraversal::traverse_decision(
-		const MultiwayPublicStateDescriptor& state,
+		const MultiwayTraversalFrame& state,
 		std::uint32_t decision_depth,
 		std::uint32_t public_chance_depth,
+		std::size_t frame_index,
 		TraversalContext& context) const
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_decision");
@@ -829,6 +994,7 @@ namespace texas::solver::multiway
 		decision.traversal = &context;
 		decision.decision_depth = decision_depth;
 		decision.public_chance_depth = public_chance_depth;
+		decision.frame_index = frame_index;
 		if (!prepare_decision_row(decision))
 			return 0.0;
 		select_decision_strategy(decision);
@@ -838,33 +1004,52 @@ namespace texas::solver::multiway
 	}
 
 	Value MultiwayRootExternalSamplingTraversal::traverse_public_chance(
-		const MultiwayPublicStateDescriptor& state,
+		const MultiwayTraversalFrame& state,
 		std::uint32_t decision_depth,
 		std::uint32_t public_chance_depth,
+		std::size_t frame_index,
 		TraversalContext& context) const
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_public_chance");
+		const auto chance_frame_index = frame_index + 1U;
+		const auto transition_frame_index = frame_index + 2U;
+		if (transition_frame_index >= context.state_frames->size())
+			throw std::length_error("multiway traversal state frame capacity was exceeded");
 		MultiwaySampledPublicBoardChance sampled;
 		{
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::PublicChanceSampling);
+			state.write_incoming_edge(context.edge_scratch);
+			const auto parent_public_state = state.view(context.history_scratch, context.edge_scratch);
 			sampled = context.terminal->sample_admitted_public_board_chance(
-				state, *context.deal, context.random_state);
+				parent_public_state, *context.deal, context.random_state);
 		}
-		MultiwayPublicStateDescriptor chance_child;
+		auto& chance_child = (*context.state_frames)[chance_frame_index];
+		chance_child = {};
+		chance_child.parent_id = state.id;
+		chance_child.incoming_kind = MultiwayPublicParentEdgeKind::BoardChance;
+		chance_child.dealt_card_count = sampled.dealt_card_count;
+		chance_child.dealt_cards = sampled.dealt_cards;
+		chance_child.dealt_card = sampled.dealt_card_count == 0U ? 0U : sampled.dealt_cards[0];
+		chance_child.betting = state.betting;
+		chance_child.board = sampled.board;
+		chance_child.board_count = sampled.board_count;
+		chance_child.board_runout = sampled.board_runout;
+		chance_child.history_count = state.history_count;
+		chance_child.refresh_identity(context.history_scratch, context.edge_scratch);
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_public_chance.public_descriptor_build");
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::PublicGraphAdmission);
-			chance_child = MultiwayPublicBuilder::make_board_chance_child(
-				state, sampled, {});
+			auto public_chance_child = chance_child.materialize(
+				context.history_scratch, context.edge_scratch);
 			if (context.discovery_stream != nullptr)
 			{
-				if (!context.discovery_stream->try_append_public_state(chance_child))
+				if (!context.discovery_stream->try_append_public_state(public_chance_child))
 					context.accepted = false;
 			}
 			else
-				coordinator_->admit_public_state(chance_child);
+				coordinator_->admit_public_state(public_chance_child);
 		}
 
 		const auto saved_chance_reach = context.public_chance_reach;
@@ -876,7 +1061,7 @@ namespace texas::solver::multiway
 		Value value = 0.0;
 		if (chance_child.board_runout.chance_only_runout)
 		{
-			if (chance_child.board.size() == 5U)
+			if (chance_child.board_count == 5U)
 			{
 				if (context.discovery_stream != nullptr)
 					context.discovery_stream->record_terminal_visit();
@@ -885,50 +1070,76 @@ namespace texas::solver::multiway
 				MultiwaySearchProfileScope profile_scope(
 					context.profile, MultiwaySearchProfileStage::TerminalSettlement);
 				TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_public_chance.terminal");
+				chance_child.write_incoming_edge(context.edge_scratch);
+				const auto public_chance_child = chance_child.view(
+					context.history_scratch, context.edge_scratch);
 				value = context.terminal->resolve_admitted_terminal_value(
-					chance_child, *context.deal, context.traverser);
+					public_chance_child, *context.deal, context.traverser);
 			}
 			else
 			{
 				value = traverse_public_chance(
-					chance_child, decision_depth, next_chance_depth, context);
+					chance_child, decision_depth, next_chance_depth, chance_frame_index, context);
 			}
 		}
 		else
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_public_chance.street_transition");
-			const auto transition =
-				context.terminal->apply_admitted_public_street_transition(chance_child);
-			auto next_actions = [&] {
+			chance_child.write_incoming_edge(context.edge_scratch);
+			const auto public_chance_child = chance_child.view(
+				context.history_scratch, context.edge_scratch);
+			const auto transition = context.terminal->apply_admitted_public_street_transition(
+				public_chance_child);
+			auto& next_actions = context.action_menu_scratch != nullptr
+				? *context.action_menu_scratch
+				: context.action_menu_buffer;
+			next_actions.clear();
+			{
 				TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_public_chance.action_menu");
 				MultiwaySearchProfileScope profile_scope(
 					context.profile, MultiwaySearchProfileStage::ActionMenuGeneration);
-				return action_abstraction_->make_legal_actions(
-					transition.transition.betting);
-			}();
+				action_abstraction_->make_legal_actions_into(
+					transition.betting, {}, next_actions);
+			}
 			if (next_actions.size() > MULTIWAY_MAX_TRAVERSAL_ACTIONS)
 			{
 				throw std::length_error(
 					"multiway generated action menu exceeds the compact traversal limit");
 			}
-			const auto transition_child = [&] {
+			auto& transition_child = (*context.state_frames)[transition_frame_index];
+			transition_child = {};
+			transition_child.parent_id = chance_child.id;
+			transition_child.incoming_kind = MultiwayPublicParentEdgeKind::StreetTransition;
+			transition_child.transition_board_count = static_cast<std::uint8_t>(
+				transition.board_count);
+			std::copy_n(transition.board.begin(), transition.board_count,
+				transition_child.transition_board.begin());
+			transition_child.betting = transition.betting;
+			transition_child.board_count = transition.board_count;
+			std::copy_n(transition.board.begin(), transition.board_count,
+				transition_child.board.begin());
+			transition_child.board_runout = transition.board_runout;
+			transition_child.history_count = chance_child.history_count;
+			transition_child.legal_action_count = static_cast<std::uint8_t>(next_actions.size());
+			std::copy(next_actions.begin(), next_actions.end(), transition_child.legal_actions.begin());
+			transition_child.refresh_identity(context.history_scratch, context.edge_scratch);
+			{
 				MultiwaySearchProfileScope profile_scope(
 					context.profile, MultiwaySearchProfileStage::PublicGraphAdmission);
-				auto child = MultiwayPublicBuilder::make_street_transition_child(
-					chance_child, transition, std::move(next_actions));
+				auto public_transition_child = transition_child.materialize(
+					context.history_scratch, context.edge_scratch);
 				if (context.discovery_stream != nullptr)
 				{
-					if (!context.discovery_stream->try_append_public_state(child))
+					if (!context.discovery_stream->try_append_public_state(public_transition_child))
 						context.accepted = false;
 				}
 				else
-					coordinator_->admit_public_state(child);
-				return child;
-			}();
+					coordinator_->admit_public_state(public_transition_child);
+			}
 			if (decision_depth < max_decision_depth_)
 			{
 				value = traverse_decision(
-					transition_child, decision_depth, next_chance_depth, context);
+					transition_child, decision_depth, next_chance_depth, transition_frame_index, context);
 			}
 			else
 			{
@@ -952,7 +1163,54 @@ namespace texas::solver::multiway
 		std::uint64_t batch_number,
 		MultiwayBlueprintLookupAudit* lookup_audit,
 		std::vector<MultiwayActionDescriptor>* action_menu_scratch,
+		MultiwayDiscoveryStream* discovery_stream,
+		MultiwayTraversalScratch* traversal_scratch) const
+	{
+		if (traversal_scratch != nullptr)
+			return run_with_scratch(
+				traverser, trajectory_id, seed, stream, iteration_weight, profile,
+				continuation_stream, batch_number, lookup_audit, action_menu_scratch,
+				discovery_stream, *traversal_scratch);
+		return run_with_local_scratch(
+			traverser, trajectory_id, seed, stream, iteration_weight, profile,
+			continuation_stream, batch_number, lookup_audit, action_menu_scratch,
+			discovery_stream);
+	}
+
+	bool MultiwayRootExternalSamplingTraversal::run_with_local_scratch(
+		PlayerId traverser,
+		std::uint64_t trajectory_id,
+		std::uint64_t seed,
+		MultiwayWorkerDeltaStream& stream,
+		double iteration_weight,
+		MultiwaySearchProfile* profile,
+		MultiwayContinuationDeltaStream* continuation_stream,
+		std::uint64_t batch_number,
+		MultiwayBlueprintLookupAudit* lookup_audit,
+		std::vector<MultiwayActionDescriptor>* action_menu_scratch,
 		MultiwayDiscoveryStream* discovery_stream) const
+	{
+		MultiwayTraversalScratch local_scratch;
+		prepare_scratch(local_scratch);
+		return run_with_scratch(
+			traverser, trajectory_id, seed, stream, iteration_weight, profile,
+			continuation_stream, batch_number, lookup_audit, action_menu_scratch,
+			discovery_stream, local_scratch);
+	}
+
+	bool MultiwayRootExternalSamplingTraversal::run_with_scratch(
+		PlayerId traverser,
+		std::uint64_t trajectory_id,
+		std::uint64_t seed,
+		MultiwayWorkerDeltaStream& stream,
+		double iteration_weight,
+		MultiwaySearchProfile* profile,
+		MultiwayContinuationDeltaStream* continuation_stream,
+		std::uint64_t batch_number,
+		MultiwayBlueprintLookupAudit* lookup_audit,
+		std::vector<MultiwayActionDescriptor>* action_menu_scratch,
+		MultiwayDiscoveryStream* discovery_stream,
+		MultiwayTraversalScratch& traversal_scratch) const
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.trajectory_run");
 		const auto& root_state = root_->public_state;
@@ -984,6 +1242,64 @@ namespace texas::solver::multiway
 		context.lookup_audit = lookup_audit;
 		context.action_menu_scratch = action_menu_scratch;
 		context.discovery_stream = discovery_stream;
+		if (context.action_menu_scratch != nullptr)
+			context.action_menu_scratch->reserve(MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
+		else
+			context.action_menu_buffer.reserve(MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
+		std::swap(context.history_scratch, traversal_scratch.history);
+		std::swap(context.board_scratch, traversal_scratch.board);
+		std::swap(context.edge_scratch, traversal_scratch.incoming_edge);
+		std::swap(context.leaf_betting_scratch, traversal_scratch.leaf_betting);
+		std::swap(context.leaf_board_scratch, traversal_scratch.leaf_board);
+		struct RestoreTraversalScratch
+		{
+			TraversalContext& context;
+			MultiwayTraversalScratch& scratch;
+			~RestoreTraversalScratch()
+			{
+				std::swap(context.history_scratch, scratch.history);
+				std::swap(context.board_scratch, scratch.board);
+				std::swap(context.edge_scratch, scratch.incoming_edge);
+				std::swap(context.leaf_betting_scratch, scratch.leaf_betting);
+				std::swap(context.leaf_board_scratch, scratch.leaf_board);
+			}
+		} restore_scratch{ context, traversal_scratch };
+		if (root_state.history.size() > context.history_scratch.max_size() - max_decision_depth_)
+			throw std::length_error("multiway traversal history bound is not representable");
+		if (context.history_scratch.capacity() < root_state.history.size() + max_decision_depth_ ||
+			context.board_scratch.capacity() < 5U ||
+			context.edge_scratch.dealt_cards.capacity() < 3U ||
+			context.edge_scratch.transition_board.capacity() < 5U ||
+			context.leaf_board_scratch.capacity() < 5U ||
+			context.leaf_betting_scratch.stacks.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.contributions.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.street_contributions.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.folded.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.all_in.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.may_raise.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.pending.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.has_acted.capacity() < kMultiwayFixedMaxSeats ||
+			context.leaf_betting_scratch.bet_faced_when_acted.capacity() < kMultiwayFixedMaxSeats)
+			throw std::length_error("multiway traversal scratch was not prepared before dispatch");
+		context.history_scratch.assign(root_state.history.begin(), root_state.history.end());
+		context.state_frames = &traversal_scratch.frames;
+		auto& root_frame = (*context.state_frames)[0U];
+		root_frame = {};
+		root_frame.id = root_state.id;
+		root_frame.parent_id = root_state.parent_id;
+		root_frame.canonical_history_id = root_state.canonical_history_id;
+		root_frame.copy_incoming_edge(root_state.incoming_edge);
+		root_frame.betting = make_multiway_fixed_state(root_state.betting);
+		if (root_state.board.size() > root_frame.board.size() ||
+			root_state.legal_actions.size() > root_frame.legal_actions.size())
+			throw std::length_error("multiway root state exceeds traversal frame capacity");
+		root_frame.board_count = static_cast<std::uint8_t>(root_state.board.size());
+		std::copy(root_state.board.begin(), root_state.board.end(), root_frame.board.begin());
+		root_frame.board_runout = root_state.board_runout;
+		root_frame.legal_action_count = static_cast<std::uint8_t>(root_state.legal_actions.size());
+		std::copy(root_state.legal_actions.begin(), root_state.legal_actions.end(),
+			root_frame.legal_actions.begin());
+		root_frame.history_count = root_state.history.size();
 		const auto initial_size = stream.size();
 		const auto initial_continuation_size = continuation_stream == nullptr ? 0U : continuation_stream->size();
 		const auto initial_discovery_public_state_count = discovery_stream == nullptr ? 0U : discovery_stream->public_state_count();
@@ -993,7 +1309,7 @@ namespace texas::solver::multiway
 		const auto initial_discovery_missing_lookup_requests = discovery_stream == nullptr ? 0U : discovery_stream->missing_lookup_requests();
 		context.continuation_stream = continuation_stream;
 		context.batch_number = batch_number;
-		(void)traverse_decision(root_state, 0U, 0U, context);
+		(void)traverse_decision(root_frame, 0U, 0U, 0U, context);
 		if (!context.accepted)
 		{
 			stream.rewind(initial_size);
@@ -1008,5 +1324,19 @@ namespace texas::solver::multiway
 					initial_discovery_missing_lookup_requests);
 		}
 		return context.accepted;
+	}
+
+	void MultiwayRootExternalSamplingTraversal::prepare_scratch(
+		MultiwayTraversalScratch& scratch) const
+	{
+		const auto root_history_size = root_->public_state.history.size();
+		if (root_history_size > scratch.history.max_size() - max_decision_depth_)
+			throw std::length_error("multiway traversal history bound is not representable");
+		scratch.history.reserve(root_history_size + max_decision_depth_);
+		scratch.board.reserve(5U);
+		scratch.incoming_edge.dealt_cards.reserve(3U);
+		scratch.incoming_edge.transition_board.reserve(5U);
+		reserve_snapshot_storage(scratch.leaf_betting, kMultiwayFixedMaxSeats);
+		scratch.leaf_board.reserve(5U);
 	}
 } // namespace texas::solver::multiway

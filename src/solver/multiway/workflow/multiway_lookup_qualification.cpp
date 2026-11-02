@@ -9,6 +9,7 @@
 #include <fstream>
 #include <array>
 #include <stdexcept>
+#include <vector>
 
 namespace texas::solver::multiway
 {
@@ -124,6 +125,10 @@ namespace texas::solver::multiway
 				coordinator, root, action_abstraction, buckets, nullptr,
 				config.max_decision_depth, config.max_public_chance_depth, &provider);
 			MultiwayWorkerDeltaStream stream(0U, config.limits.regret_delta_capacity());
+			std::vector<MultiwayActionDescriptor> action_menu_scratch;
+			action_menu_scratch.reserve(MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
+			MultiwayTraversalScratch traversal_scratch;
+			traversal.prepare_scratch(traversal_scratch);
 			MultiwayBlueprintLookupAudit audit;
 			audit.set_diagnostic_sample_limit(diagnostic_sample_limit, trajectory_count);
 			for (std::uint64_t trajectory = 0U; trajectory < trajectory_count; ++trajectory)
@@ -132,7 +137,8 @@ namespace texas::solver::multiway
 				if (!traversal.run(
 						traversal.traverser_for_trajectory(trajectory), trajectory,
 						multiway_deterministic_trajectory_seed(config.deterministic_seed, trajectory),
-						stream, 1.0, nullptr, nullptr, 0U, &audit))
+						stream, 1.0, nullptr, nullptr, 0U, &audit,
+						&action_menu_scratch, nullptr, &traversal_scratch))
 					throw std::runtime_error("multiway lookup qualification discarded a trajectory");
 			}
 			MultiwayLookupQualificationReport report;

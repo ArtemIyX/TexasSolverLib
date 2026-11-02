@@ -350,11 +350,13 @@ TEST_CASE(multiway_memory_worker_attribution_scales_from_one_to_four_workers)
 		4U * one_snapshot.discovery_row_stream.retained_capacity_bytes);
 	EXPECT_EQ(four_snapshot.worker_action_menu_scratch.retained_capacity_bytes,
 		4U * one_snapshot.worker_action_menu_scratch.retained_capacity_bytes);
+	EXPECT_EQ(four_snapshot.worker_traversal_scratch.retained_capacity_bytes,
+		4U * one_snapshot.worker_traversal_scratch.retained_capacity_bytes);
 	std::uint64_t per_worker_total = 0U;
 	for (std::size_t worker = 0U; worker < four_snapshot.worker_count; ++worker)
 		per_worker_total += four_snapshot.workers[worker].total.retained_capacity_bytes;
 	EXPECT_EQ(per_worker_total,
-		four_snapshot.worker_regret_delta_stream.retained_capacity_bytes + four_snapshot.worker_continuation_delta_stream.retained_capacity_bytes + four_snapshot.discovery_public_state_stream.retained_capacity_bytes + four_snapshot.discovery_row_stream.retained_capacity_bytes + four_snapshot.worker_action_menu_scratch.retained_capacity_bytes);
+		four_snapshot.worker_regret_delta_stream.retained_capacity_bytes + four_snapshot.worker_continuation_delta_stream.retained_capacity_bytes + four_snapshot.discovery_public_state_stream.retained_capacity_bytes + four_snapshot.discovery_row_stream.retained_capacity_bytes + four_snapshot.worker_action_menu_scratch.retained_capacity_bytes + four_snapshot.worker_traversal_scratch.retained_capacity_bytes);
 }
 
 TEST_CASE(multiway_memory_worker_streams_use_distinct_explicit_capacities)

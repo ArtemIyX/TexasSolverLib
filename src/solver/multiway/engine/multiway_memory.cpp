@@ -250,13 +250,14 @@ namespace texas::solver::multiway
 
 	bool MultiwayWorkerMemorySnapshot::valid() const noexcept
 	{
-		if (!regret_delta_stream.valid() || !continuation_delta_stream.valid() || !discovery_public_states.valid() || !discovery_rows.valid() || !action_menu_scratch.valid() || !total.valid() || !total.grouping_only)
+		if (!regret_delta_stream.valid() || !continuation_delta_stream.valid() || !discovery_public_states.valid() || !discovery_rows.valid() || !action_menu_scratch.valid() || !traversal_scratch.valid() || !total.valid() || !total.grouping_only)
 			return false;
 		MultiwayMemoryComponent expected = regret_delta_stream;
 		expected.accumulate(continuation_delta_stream);
 		expected.accumulate(discovery_public_states);
 		expected.accumulate(discovery_rows);
 		expected.accumulate(action_menu_scratch);
+		expected.accumulate(traversal_scratch);
 		expected.grouping_only = true;
 		return same_component(expected, total);
 	}
@@ -309,6 +310,7 @@ namespace texas::solver::multiway
 		discovery_public_state_stream = {};
 		discovery_row_stream = {};
 		worker_action_menu_scratch = {};
+		worker_traversal_scratch = {};
 		for (std::size_t index = 0U; index < worker_count && index < MULTIWAY_MEMORY_MAX_WORKERS; ++index)
 		{
 			workers[index].total = workers[index].regret_delta_stream;
@@ -316,23 +318,27 @@ namespace texas::solver::multiway
 			workers[index].total.accumulate(workers[index].discovery_public_states);
 			workers[index].total.accumulate(workers[index].discovery_rows);
 			workers[index].total.accumulate(workers[index].action_menu_scratch);
+			workers[index].total.accumulate(workers[index].traversal_scratch);
 			workers[index].total.grouping_only = true;
 			worker_regret_delta_stream.accumulate(workers[index].regret_delta_stream);
 			worker_continuation_delta_stream.accumulate(workers[index].continuation_delta_stream);
 			discovery_public_state_stream.accumulate(workers[index].discovery_public_states);
 			discovery_row_stream.accumulate(workers[index].discovery_rows);
 			worker_action_menu_scratch.accumulate(workers[index].action_menu_scratch);
+			worker_traversal_scratch.accumulate(workers[index].traversal_scratch);
 			add(workers[index].regret_delta_stream);
 			add(workers[index].continuation_delta_stream);
 			add(workers[index].discovery_public_states);
 			add(workers[index].discovery_rows);
 			add(workers[index].action_menu_scratch);
+			add(workers[index].traversal_scratch);
 		}
 		worker_regret_delta_stream.grouping_only = worker_count != 0U;
 		worker_continuation_delta_stream.grouping_only = worker_count != 0U;
 		discovery_public_state_stream.grouping_only = worker_count != 0U;
 		discovery_row_stream.grouping_only = worker_count != 0U;
 		worker_action_menu_scratch.grouping_only = worker_count != 0U;
+		worker_traversal_scratch.grouping_only = worker_count != 0U;
 		add(coordinator_merge_scratch);
 		add(coordinator_admission_scratch);
 		add(discovery_merge_scratch);
@@ -357,7 +363,7 @@ namespace texas::solver::multiway
 			&compact_row_metadata, &compact_page_metadata, &compact_regret_cells,
 			&compact_strategy_cells, &worker_regret_delta_stream,
 			&worker_continuation_delta_stream, &discovery_public_state_stream,
-			&discovery_row_stream, &worker_action_menu_scratch,
+			&discovery_row_stream, &worker_action_menu_scratch, &worker_traversal_scratch,
 			&discovery_merge_scratch, &batch_runner_scratch,
 			&coordinator_merge_scratch, &coordinator_admission_scratch,
 			&checkpoint_retained_buffers, &export_retained_buffers,
@@ -373,7 +379,7 @@ namespace texas::solver::multiway
 		expected.recompute_totals();
 		if (expected.live_bytes != live_bytes || expected.retained_capacity_bytes != retained_capacity_bytes || expected.arithmetic_saturated != arithmetic_saturated)
 			return false;
-		if (!same_component(expected.worker_regret_delta_stream, worker_regret_delta_stream) || !same_component(expected.worker_continuation_delta_stream, worker_continuation_delta_stream) || !same_component(expected.discovery_public_state_stream, discovery_public_state_stream) || !same_component(expected.discovery_row_stream, discovery_row_stream) || !same_component(expected.worker_action_menu_scratch, worker_action_menu_scratch))
+		if (!same_component(expected.worker_regret_delta_stream, worker_regret_delta_stream) || !same_component(expected.worker_continuation_delta_stream, worker_continuation_delta_stream) || !same_component(expected.discovery_public_state_stream, discovery_public_state_stream) || !same_component(expected.discovery_row_stream, discovery_row_stream) || !same_component(expected.worker_action_menu_scratch, worker_action_menu_scratch) || !same_component(expected.worker_traversal_scratch, worker_traversal_scratch))
 			return false;
 		for (std::size_t index = 0U; index < worker_count; ++index)
 			if (!same_component(expected.workers[index].total, workers[index].total))
@@ -468,6 +474,7 @@ namespace texas::solver::multiway
 			result.discovery_public_state_stream = {};
 			result.discovery_row_stream = {};
 			result.worker_action_menu_scratch = {};
+			result.worker_traversal_scratch = {};
 			for (std::size_t index = 0U; index < runner.worker_count; ++index)
 			{
 				result.workers[index] = runner.workers[index];
@@ -476,6 +483,7 @@ namespace texas::solver::multiway
 				result.discovery_public_state_stream.accumulate(runner.workers[index].discovery_public_states);
 				result.discovery_row_stream.accumulate(runner.workers[index].discovery_rows);
 				result.worker_action_menu_scratch.accumulate(runner.workers[index].action_menu_scratch);
+				result.worker_traversal_scratch.accumulate(runner.workers[index].traversal_scratch);
 			}
 			const bool has_workers = result.worker_count != 0U;
 			result.worker_regret_delta_stream.grouping_only = has_workers;
@@ -483,6 +491,7 @@ namespace texas::solver::multiway
 			result.discovery_public_state_stream.grouping_only = has_workers;
 			result.discovery_row_stream.grouping_only = has_workers;
 			result.worker_action_menu_scratch.grouping_only = has_workers;
+			result.worker_traversal_scratch.grouping_only = has_workers;
 			result.discovery_merge_scratch = runner.discovery_merge_scratch;
 			result.batch_runner_scratch = runner.stream_views;
 			result.batch_runner_scratch.accumulate(runner.discovery_outputs);
@@ -1347,6 +1356,8 @@ namespace texas::solver::multiway
 			inputs.off_tree_menu_entries, sizeof(MultiwayActionDescriptor));
 		result.estimate.continuation_scratch_bytes = checked_multiply(
 			limits.worker_count, inputs.continuation_scratch_bytes_per_worker);
+		result.estimate.worker_traversal_scratch_bytes = checked_multiply(
+			limits.worker_count, inputs.traversal_scratch_bytes_per_worker);
 		const auto aggregate_regret_entries = checked_multiply(
 			limits.worker_count, limits.regret_delta_capacity());
 		const auto aggregate_continuation_entries = checked_multiply(
@@ -1391,7 +1402,8 @@ namespace texas::solver::multiway
 			checked_add(result.estimate.compact_page_bytes, result.estimate.sparse_value_bytes));
 		const auto delta_stage = checked_add(
 			checked_add(checked_add(result.estimate.worker_delta_bytes, result.estimate.discovery_stream_bytes), result.estimate.merge_scratch_bytes),
-			result.estimate.continuation_scratch_bytes);
+			checked_add(result.estimate.continuation_scratch_bytes,
+				result.estimate.worker_traversal_scratch_bytes));
 		result.estimate.compact_reallocation_peak_bytes = inputs.compact_reallocation_peak_bytes != 0U
 			? inputs.compact_reallocation_peak_bytes
 			: checked_add(

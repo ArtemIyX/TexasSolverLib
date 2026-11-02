@@ -7,12 +7,14 @@
 #include "solver/multiway/engine/multiway_solver.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
 
 namespace texas::solver::multiway
 {
+	struct MultiwayPublicStateView;
 
 	// One canonical public chance outcome. The board is complete through this
 	// edge, so consumers never need to reconstruct a runout from a card label.
@@ -36,6 +38,17 @@ namespace texas::solver::multiway
 	{
 		MultiwayBettingSnapshot betting;
 		std::vector<std::uint8_t> board;
+		MultiwayBoardRunoutState board_runout{};
+	};
+#pragma pack(pop)
+
+	/** @brief Fixed-capacity street transition for recursive traversal frames. */
+#pragma pack(push, 8)
+	struct MultiwayFixedPublicStreetTransition
+	{
+		MultiwayFixedState betting{};
+		std::array<std::uint8_t, 5U> board{};
+		std::uint8_t board_count = 0U;
 		MultiwayBoardRunoutState board_runout{};
 	};
 #pragma pack(pop)
@@ -185,13 +198,23 @@ namespace texas::solver::multiway
 			const MultiwayPublicStateDescriptor& parent,
 			const MultiwaySamplerDealToken& private_deal,
 			std::uint64_t& random_state) const;
+		[[nodiscard]] MultiwaySampledPublicBoardChance sample_admitted_public_board_chance(
+			const MultiwayPublicStateView& parent,
+			const MultiwaySamplerDealToken& private_deal,
+			std::uint64_t& random_state) const;
 		[[nodiscard]] MultiwayPublicStreetTransition apply_admitted_public_street_transition(
 			const MultiwayPublicStateDescriptor& parent) const;
+		[[nodiscard]] MultiwayFixedPublicStreetTransition apply_admitted_public_street_transition(
+			const MultiwayPublicStateView& parent) const;
 		[[nodiscard]] MultiwayTerminalResult resolve_admitted_terminal(
 			const MultiwayPublicStateDescriptor& state,
 			const MultiwaySamplerDealToken& private_deal) const;
 		[[nodiscard]] Value resolve_admitted_terminal_value(
 			const MultiwayPublicStateDescriptor& state,
+			const MultiwaySamplerDealToken& private_deal,
+			PlayerId seat) const;
+		[[nodiscard]] Value resolve_admitted_terminal_value(
+			const MultiwayPublicStateView& state,
 			const MultiwaySamplerDealToken& private_deal,
 			PlayerId seat) const;
 		[[nodiscard]] const MultiwayPublicStateDescriptor& require_public_state(
@@ -212,7 +235,8 @@ namespace texas::solver::multiway
 			MultiwayPublicStateId parent_id,
 			Street street,
 			MultiwayNextNodeKind kind,
-			const std::vector<std::uint8_t>& board,
+			const std::uint8_t* board,
+			std::size_t board_count,
 			const MultiwayJointPrivateSample& private_deal,
 			std::uint64_t& random_state) const;
 		[[nodiscard]] MultiwayStreetTransition apply_street_transition_impl(

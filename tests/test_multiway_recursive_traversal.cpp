@@ -431,6 +431,76 @@ TEST_CASE(multiway_recursive_traversal_is_deterministic_for_the_same_seed)
 	EXPECT_EQ(first.probe.current_bets, second.probe.current_bets);
 }
 
+TEST_CASE(multiway_recursive_traversal_matches_fixed_root_action_delta_oracle)
+{
+	TraversalFixture fixture(1U);
+	const auto& root = fixture.request.root().public_state;
+	const auto root_betting = texas::make_multiway_fixed_state(root.betting);
+	std::array<texas::Value, texas::MULTIWAY_MAX_TRAVERSAL_ACTIONS> action_values{};
+	EXPECT_TRUE(root.legal_actions.size() <= action_values.size());
+	texas::Value node_value = 0.0;
+	for (std::size_t action = 0U; action < root.legal_actions.size(); ++action)
+	{
+		const auto& descriptor = root.legal_actions[action];
+		const auto child = root_betting.apply(
+			descriptor.action, descriptor.target_street_contribution);
+		action_values[action] = static_cast<texas::Value>(
+			child.contributions[0U] - child.current_bet);
+		node_value += action_values[action] /
+			static_cast<texas::Value>(root.legal_actions.size());
+	}
+
+	texas::MultiwayWorkerDeltaStream stream(0U, 128U);
+	EXPECT_TRUE(fixture.traversal.run(0, 141U, 0x10203040U, stream));
+	EXPECT_EQ(stream.size(), root.legal_actions.size());
+	for (std::size_t action = 0U; action < root.legal_actions.size(); ++action)
+	{
+		const auto& delta = stream.deltas()[action];
+		EXPECT_EQ(delta.infoset.public_state, root.id);
+		EXPECT_EQ(delta.infoset.seat, 0);
+		EXPECT_EQ(delta.bucket, fixture.request.root().root_bucket);
+		EXPECT_EQ(delta.action, action);
+		EXPECT_EQ(delta.trajectory_id, 141U);
+		EXPECT_NEAR(delta.regret, action_values[action] - node_value, 1e-12);
+		EXPECT_NEAR(delta.strategy_sum,
+			1.0 / static_cast<texas::Value>(root.legal_actions.size()), 1e-12);
+	}
+}
+
+TEST_CASE(multiway_recursive_traversal_restores_reusable_history_scratch)
+{
+	TraversalFixture accepted_fixture(2U);
+	TraversalFixture rejected_fixture(2U);
+	texas::MultiwayTraversalScratch accepted_scratch;
+	texas::MultiwayTraversalScratch rejected_scratch;
+	accepted_fixture.traversal.prepare_scratch(accepted_scratch);
+	rejected_fixture.traversal.prepare_scratch(rejected_scratch);
+	const auto expected_history = accepted_fixture.request.root().public_state.history;
+	texas::MultiwayWorkerDeltaStream accepted_stream(0U, 128U);
+	texas::MultiwayWorkerDeltaStream rejected_stream(0U, 128U);
+	texas::MultiwayDiscoveryStream exhausted_discovery(0U, 0U);
+
+	EXPECT_TRUE(accepted_fixture.traversal.run(
+		0, 101U, 0x12345678U, accepted_stream, 1.0, nullptr, nullptr, 0U,
+		nullptr, nullptr, nullptr, &accepted_scratch));
+	EXPECT_EQ(accepted_scratch.history, expected_history);
+
+	EXPECT_TRUE(!rejected_fixture.traversal.run(
+		0, 102U, 0x12345678U, rejected_stream, 1.0, nullptr, nullptr, 0U,
+		nullptr, nullptr, &exhausted_discovery, &rejected_scratch));
+	EXPECT_EQ(rejected_scratch.history, expected_history);
+	EXPECT_EQ(rejected_stream.size(), 0U);
+}
+
+TEST_CASE(multiway_recursive_traversal_prepares_history_for_the_maximum_decision_depth)
+{
+	TraversalFixture fixture(texas::MULTIWAY_MAX_DECISION_DEPTH);
+	texas::MultiwayTraversalScratch scratch;
+	fixture.traversal.prepare_scratch(scratch);
+	EXPECT_TRUE(scratch.history.capacity() >=
+		fixture.request.root().public_state.history.size() + texas::MULTIWAY_MAX_DECISION_DEPTH);
+}
+
 TEST_CASE(multiway_worker_delta_stream_orders_duplicate_cell_updates_by_payload)
 {
 	texas::MultiwayWorkerDeltaStream stream(0U, 4U);

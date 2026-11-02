@@ -487,6 +487,7 @@ TEST_CASE(multiway_memory_preflight_accounts_for_all_runtime_search_components)
 	inputs.future_bucket_cache_bytes = 13U;
 	inputs.off_tree_menu_entries = 17U;
 	inputs.continuation_scratch_bytes_per_worker = 19U;
+	inputs.traversal_scratch_bytes_per_worker = 29U;
 	inputs.continuation_cache_bytes = 23U;
 	inputs.export_action_capacity = 8U;
 
@@ -497,6 +498,7 @@ TEST_CASE(multiway_memory_preflight_accounts_for_all_runtime_search_components)
 	EXPECT_EQ(result.estimate.future_bucket_cache_bytes, 13U);
 	EXPECT_TRUE(result.estimate.off_tree_menu_bytes > 0U);
 	EXPECT_EQ(result.estimate.continuation_scratch_bytes, 38U);
+	EXPECT_EQ(result.estimate.worker_traversal_scratch_bytes, 58U);
 	EXPECT_TRUE(result.estimate.merge_scratch_bytes > 0U);
 	EXPECT_TRUE(result.estimate.discovery_stream_bytes > 0U);
 	EXPECT_EQ(result.estimate.ledger.discovery_stream_bytes, result.estimate.discovery_stream_bytes);

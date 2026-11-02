@@ -5,6 +5,7 @@
  */
 
 #include "games/multiway_state.hpp"
+#include "games/multiway_fixed.hpp"
 #include "solver/multiway/engine/multiway_solver.hpp"
 
 #include <array>
@@ -162,6 +163,12 @@ namespace texas::solver::multiway
 		/** @brief Writes a legal menu into caller-owned output storage. */
 		void make_legal_actions_into(
 			const MultiwayBettingSnapshot& betting,
+			MultiwayActionAbstractionContext context,
+			std::vector<MultiwayActionDescriptor>& output) const;
+
+		/** @brief Writes a legal menu from fixed betting storage into reusable output. */
+		void make_legal_actions_into(
+			const MultiwayFixedState& betting,
 			MultiwayActionAbstractionContext context,
 			std::vector<MultiwayActionDescriptor>& output) const;
 

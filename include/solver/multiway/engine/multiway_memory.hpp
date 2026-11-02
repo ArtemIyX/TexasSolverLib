@@ -40,8 +40,8 @@ namespace texas::solver::multiway
 
 	inline constexpr std::size_t MULTIWAY_MEMORY_PHASE_COUNT = 13U;
 	inline constexpr std::uint32_t MULTIWAY_PROCESS_MEMORY_SCHEMA_VERSION = 2U;
-	inline constexpr std::uint32_t MULTIWAY_MEMORY_SUBSYSTEM_SCHEMA_VERSION = 1U;
-	inline constexpr std::uint32_t MULTIWAY_MEMORY_ESTIMATE_SCHEMA_VERSION = 3U;
+	inline constexpr std::uint32_t MULTIWAY_MEMORY_SUBSYSTEM_SCHEMA_VERSION = 2U;
+	inline constexpr std::uint32_t MULTIWAY_MEMORY_ESTIMATE_SCHEMA_VERSION = 4U;
 	inline constexpr std::uint32_t MULTIWAY_EXPORT_TELEMETRY_SCHEMA_VERSION = 1U;
 	inline constexpr std::size_t MULTIWAY_MEMORY_MAX_WORKERS = 16U;
 	inline constexpr std::uint64_t MULTIWAY_DEFAULT_PROCESS_WORKING_SET_LIMIT_BYTES =
@@ -145,6 +145,7 @@ namespace texas::solver::multiway
 		MultiwayMemoryComponent discovery_public_states{};
 		MultiwayMemoryComponent discovery_rows{};
 		MultiwayMemoryComponent action_menu_scratch{};
+		MultiwayMemoryComponent traversal_scratch{};
 		MultiwayMemoryComponent total{};
 
 		[[nodiscard]] bool valid() const noexcept;
@@ -204,6 +205,7 @@ namespace texas::solver::multiway
 		MultiwayMemoryComponent discovery_public_state_stream{};
 		MultiwayMemoryComponent discovery_row_stream{};
 		MultiwayMemoryComponent worker_action_menu_scratch{};
+		MultiwayMemoryComponent worker_traversal_scratch{};
 		MultiwayMemoryComponent discovery_merge_scratch{};
 		MultiwayMemoryComponent batch_runner_scratch{};
 		MultiwayMemoryComponent coordinator_merge_scratch{};
@@ -780,6 +782,7 @@ namespace texas::solver::multiway
 		std::uint64_t future_bucket_cache_bytes = 0U;
 		std::uint64_t off_tree_menu_entries = 0U;
 		std::uint64_t continuation_scratch_bytes_per_worker = 0U;
+		std::uint64_t traversal_scratch_bytes_per_worker = 0U;
 		std::uint64_t continuation_cache_bytes = 0U;
 		std::uint64_t export_action_capacity = 0U;
 		// Scratch only. Serialized output bytes belong to disk_output_bytes.
@@ -899,6 +902,7 @@ namespace texas::solver::multiway
 		std::uint64_t future_bucket_cache_bytes = 0U;
 		std::uint64_t off_tree_menu_bytes = 0U;
 		std::uint64_t continuation_scratch_bytes = 0U;
+		std::uint64_t worker_traversal_scratch_bytes = 0U;
 		std::uint64_t worker_delta_bytes = 0;
 		std::uint64_t discovery_stream_bytes = 0U;
 		std::uint64_t merge_scratch_bytes = 0U;

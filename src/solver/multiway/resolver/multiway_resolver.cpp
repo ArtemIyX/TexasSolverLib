@@ -518,6 +518,11 @@ namespace texas::solver::multiway
 				config.runtime_limits.active_max_menu_actions);
 			inputs.continuation_scratch_bytes_per_worker =
 				config.runtime_limits.continuation_scratch_bytes_per_worker;
+			const auto traversal_history_capacity = saturating_add(
+				static_cast<std::uint64_t>(request.public_state.history.size()),
+				config.runtime_limits.max_decision_depth);
+			inputs.traversal_scratch_bytes_per_worker =
+				multiway_traversal_scratch_bytes(traversal_history_capacity);
 			inputs.continuation_cache_bytes = config.runtime_limits.continuation_cache_bytes;
 			if (config.leaf_evaluator != nullptr && config.leaf_evaluator->evaluate == &evaluate_multiway_rollout_leaf && config.leaf_evaluator->context != nullptr)
 			{

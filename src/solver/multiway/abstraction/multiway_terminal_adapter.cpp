@@ -1,4 +1,5 @@
 #include "solver/multiway/abstraction/multiway_terminal_adapter.hpp"
+#include "solver/multiway/abstraction/multiway_public_builder.hpp"
 
 #include <algorithm>
 #include <array>
@@ -56,6 +57,15 @@ namespace texas::solver::multiway
 			}
 		}
 
+		void validate_board(const std::uint8_t* board, std::size_t board_count)
+		{
+			if ((board_count != 0U && board == nullptr) || board_count > 5U ||
+				(board_count != 0U && !are_valid_and_distinct_cards(board, board_count)))
+			{
+				throw std::invalid_argument("multiway terminal adapter has an invalid board");
+			}
+		}
+
 		bool board_contains(
 			const std::vector<std::uint8_t>& complete,
 			const std::vector<std::uint8_t>& subset) noexcept
@@ -63,6 +73,21 @@ namespace texas::solver::multiway
 			for (const auto card : subset)
 			{
 				if (std::find(complete.begin(), complete.end(), card) == complete.end())
+					return false;
+			}
+			return true;
+		}
+
+		bool board_contains(
+			const std::uint8_t* complete,
+			std::size_t complete_count,
+			const std::vector<std::uint8_t>& subset) noexcept
+		{
+			if (complete_count == 0U)
+				return subset.empty();
+			for (const auto card : subset)
+			{
+				if (std::find(complete, complete + complete_count, card) == complete + complete_count)
 					return false;
 			}
 			return true;
@@ -88,6 +113,28 @@ namespace texas::solver::multiway
 				{
 					throw std::invalid_argument("multiway terminal adapter private deal overlaps the board or another seat");
 				}
+				used[hole[0]] = true;
+				used[hole[1]] = true;
+			}
+		}
+
+		void validate_private_deal(
+			const MultiwayRootSnapshot& root,
+			const std::uint8_t* board,
+			std::size_t board_count,
+			const MultiwayJointPrivateSample& private_deal)
+		{
+			const auto seat_count = root.seat_order.size();
+			if (private_deal.holes.size() != seat_count)
+				throw std::invalid_argument("multiway terminal adapter private deal does not match root seats");
+			validate_board(board, board_count);
+			std::array<bool, 64> used{};
+			for (std::size_t index = 0U; index < board_count; ++index)
+				used[board[index]] = true;
+			for (const auto& hole : private_deal)
+			{
+				if (!are_valid_and_distinct_cards(hole.data(), hole.size()) || used[hole[0]] || used[hole[1]])
+					throw std::invalid_argument("multiway terminal adapter private deal overlaps the board or another seat");
 				used[hole[0]] = true;
 				used[hole[1]] = true;
 			}
@@ -184,6 +231,52 @@ namespace texas::solver::multiway
 				throw std::invalid_argument("multiway terminal adapter board is incompatible with its betting state");
 			}
 			return state;
+		}
+
+		MultiwayNextNodeKind validate_root_consistent_state(
+			const MultiwayRootSnapshot& root,
+			const MultiwayFixedState& betting,
+			const std::uint8_t* board,
+			std::size_t board_count)
+		{
+			betting.validate();
+			validate_board(board, board_count);
+			const auto seat_count = root.seat_order.size();
+			const auto& root_betting = root.public_state.betting;
+			if (betting.seat_count != seat_count || root_betting.stacks.size() != seat_count)
+				throw std::invalid_argument("multiway terminal adapter betting snapshot does not match root seats");
+			for (std::size_t seat = 0U; seat < seat_count; ++seat)
+			{
+				const auto root_total = static_cast<std::int64_t>(root_betting.stacks[seat]) +
+					root_betting.contributions[seat];
+				const auto total = static_cast<std::int64_t>(betting.stacks[seat]) + betting.contributions[seat];
+				if (total != root_total)
+					throw std::invalid_argument("multiway terminal adapter betting snapshot changes root chip accounting");
+				if (betting.contributions[seat] < root_betting.contributions[seat] ||
+					(root_betting.folded[seat] && !betting.folded[seat]) ||
+					(root_betting.all_in[seat] && !betting.all_in[seat]))
+					throw std::invalid_argument("multiway terminal adapter betting snapshot reverses root seat state");
+			}
+			if (static_cast<std::uint8_t>(betting.street) <
+					static_cast<std::uint8_t>(root_betting.street) ||
+				board_count < root.public_state.board.size() ||
+				!board_contains(board, board_count, root.public_state.board))
+			{
+				throw std::invalid_argument("multiway terminal adapter state is outside the root board/street lineage");
+			}
+
+			const auto kind = betting.next_node_kind();
+			const auto minimum_board_cards = board_card_count(betting.street);
+			const auto valid_board_shape = kind == MultiwayNextNodeKind::BoardRunout
+				? board_count >= minimum_board_cards && board_count <= 5U
+				: kind == MultiwayNextNodeKind::StreetTransition
+				? board_count >= minimum_board_cards && board_count <= board_card_count(next_street(betting.street))
+				: board_count == minimum_board_cards;
+			if (!valid_board_shape)
+			{
+				throw std::invalid_argument("multiway terminal adapter board is incompatible with its betting state");
+			}
+			return kind;
 		}
 
 	} // namespace
@@ -455,7 +548,7 @@ namespace texas::solver::multiway
 		}
 
 		return sample_validated_public_board_chance(
-			parent_id, state.street(), kind, board, private_deal, random_state);
+			parent_id, state.street(), kind, board.data(), board.size(), private_deal, random_state);
 	}
 
 	MultiwaySampledPublicBoardChance MultiwayTerminalAdapter::sample_admitted_public_board_chance(
@@ -468,14 +561,33 @@ namespace texas::solver::multiway
 			? MultiwayNextNodeKind::BoardRunout
 			: MultiwayNextNodeKind::StreetTransition;
 		return sample_validated_public_board_chance(
-			parent.id, parent.betting.street, kind, parent.board, private_deal.deal_, random_state);
+			parent.id, parent.betting.street, kind, parent.board.data(), parent.board.size(),
+			private_deal.deal_, random_state);
+	}
+
+	MultiwaySampledPublicBoardChance MultiwayTerminalAdapter::sample_admitted_public_board_chance(
+		const MultiwayPublicStateView& parent,
+		const MultiwaySamplerDealToken& private_deal,
+		std::uint64_t& random_state) const
+	{
+		validate_token(private_deal);
+		if (parent.id == nullptr || parent.fixed_betting == nullptr || parent.betting != nullptr ||
+			parent.board_runout == nullptr || (parent.board_count != 0U && parent.board == nullptr))
+			throw std::invalid_argument("multiway terminal adapter received an incomplete public-state view");
+		const auto kind = parent.board_runout->chance_only_runout
+			? MultiwayNextNodeKind::BoardRunout
+			: MultiwayNextNodeKind::StreetTransition;
+		return sample_validated_public_board_chance(
+			*parent.id, parent.fixed_betting->street, kind, parent.board, parent.board_count,
+			private_deal.deal_, random_state);
 	}
 
 	MultiwaySampledPublicBoardChance MultiwayTerminalAdapter::sample_validated_public_board_chance(
 		MultiwayPublicStateId parent_id,
 		Street street,
 		MultiwayNextNodeKind kind,
-		const std::vector<std::uint8_t>& board,
+		const std::uint8_t* board,
+		std::size_t board_count,
 		const MultiwayJointPrivateSample& private_deal,
 		std::uint64_t& random_state) const
 	{
@@ -484,14 +596,14 @@ namespace texas::solver::multiway
 		const auto maximum_board_cards = kind == MultiwayNextNodeKind::BoardRunout
 			? std::uint8_t{ 5 }
 			: board_card_count(next_street(street));
-		if (board.size() < expected_current_board || board.size() >= maximum_board_cards)
+		if (board_count < expected_current_board || board_count >= maximum_board_cards)
 		{
 			throw std::invalid_argument("multiway sampled board chance has an invalid board boundary");
 		}
 
 		std::array<bool, 64> used{};
-		for (const auto card : board)
-			used[card] = true;
+		for (std::size_t index = 0U; index < board_count; ++index)
+			used[board[index]] = true;
 		for (const auto& hole : private_deal)
 		{
 			used[hole[0]] = true;
@@ -504,7 +616,7 @@ namespace texas::solver::multiway
 			if (is_valid_card(card) && !used[card])
 				available[available_count++] = card;
 		}
-		const auto cards_to_deal = street == Street::Preflop && board.empty() ? 3U : 1U;
+		const auto cards_to_deal = street == Street::Preflop && board_count == 0U ? 3U : 1U;
 		if (available_count < cards_to_deal)
 		{
 			throw std::invalid_argument("multiway sampled board chance has too few available cards");
@@ -517,13 +629,14 @@ namespace texas::solver::multiway
 		MultiwaySampledPublicBoardChance result;
 		result.parent_id = parent_id;
 		result.dealt_card_count = static_cast<std::uint8_t>(cards_to_deal);
-		result.board_count = static_cast<std::uint8_t>(board.size() + cards_to_deal);
+		result.board_count = static_cast<std::uint8_t>(board_count + cards_to_deal);
 		result.board_runout = {
 			static_cast<std::uint8_t>(5U - result.board_count),
 			kind == MultiwayNextNodeKind::BoardRunout,
 		};
 		result.probability = 1.0 / static_cast<Probability>(outcome_count);
-		std::copy(board.begin(), board.end(), result.board.begin());
+		if (board_count != 0U)
+			std::copy_n(board, board_count, result.board.begin());
 		if (cards_to_deal == 1U)
 		{
 			result.dealt_cards[0] = available[static_cast<std::size_t>(outcome)];
@@ -552,7 +665,7 @@ namespace texas::solver::multiway
 		std::copy_n(
 			result.dealt_cards.begin(),
 			result.dealt_card_count,
-			result.board.begin() + board.size());
+			result.board.begin() + board_count);
 		std::sort(result.board.begin(), result.board.begin() + result.board_count);
 		return result;
 	}
@@ -565,6 +678,31 @@ namespace texas::solver::multiway
 		result.incoming_edge.kind = MultiwayPublicParentEdgeKind::StreetTransition;
 		result.transition = apply_street_transition_impl(parent.betting, parent.board);
 		result.incoming_edge.transition_board = result.transition.board;
+		return result;
+	}
+
+	MultiwayFixedPublicStreetTransition MultiwayTerminalAdapter::apply_admitted_public_street_transition(
+		const MultiwayPublicStateView& parent) const
+	{
+		if (parent.id == nullptr || parent.fixed_betting == nullptr || parent.betting != nullptr ||
+			parent.board_runout == nullptr || (parent.board_count != 0U && parent.board == nullptr))
+			throw std::invalid_argument("multiway terminal adapter received an incomplete public-state view");
+		const auto kind = validate_root_consistent_state(
+			root_, *parent.fixed_betting, parent.board, parent.board_count);
+		if (kind != MultiwayNextNodeKind::StreetTransition)
+			throw std::logic_error("multiway street transition is unavailable for this betting state");
+		const auto street = next_street(parent.fixed_betting->street);
+		if (parent.board_count != board_card_count(street))
+			throw std::invalid_argument("multiway street transition requires the next street's complete board");
+
+		MultiwayFixedPublicStreetTransition result;
+		result.betting = parent.fixed_betting->begin_next_street(
+			street, root_.next_street_first_seat);
+		result.board_count = static_cast<std::uint8_t>(parent.board_count);
+		std::copy_n(parent.board, result.board_count, result.board.begin());
+		result.board_runout.remaining_board_cards =
+			static_cast<std::uint8_t>(5U - result.board_count);
+		result.board_runout.chance_only_runout = false;
 		return result;
 	}
 
@@ -669,6 +807,57 @@ namespace texas::solver::multiway
 		{
 			std::array<std::uint8_t, 7> cards{};
 			std::copy(state.board.begin(), state.board.end(), cards.begin());
+			cards[5] = private_deal.deal_.holes[player][0];
+			cards[6] = private_deal.deal_.holes[player][1];
+			input.strengths[player] = Strength::evaluate_7(cards);
+		}
+		MultiwayFixedTerminalScratch scratch;
+		MultiwayFixedTerminalResult result;
+		settle_multiway_terminal_fixed(input, scratch, result);
+		return result.utilities[static_cast<std::size_t>(seat)];
+	}
+
+	Value MultiwayTerminalAdapter::resolve_admitted_terminal_value(
+		const MultiwayPublicStateView& state,
+		const MultiwaySamplerDealToken& private_deal,
+		PlayerId seat) const
+	{
+		validate_token(private_deal);
+		if (state.id == nullptr || state.fixed_betting == nullptr || state.betting != nullptr ||
+			state.board_runout == nullptr || (state.board_count != 0U && state.board == nullptr))
+			throw std::invalid_argument("multiway terminal adapter received an incomplete public-state view");
+		const auto kind = validate_root_consistent_state(
+			root_, *state.fixed_betting, state.board, state.board_count);
+		validate_private_deal(root_, state.board, state.board_count, private_deal.deal_);
+		if (seat < 0 || static_cast<std::size_t>(seat) >= state.fixed_betting->seat_count)
+			throw std::out_of_range("multiway terminal utility seat");
+
+		MultiwayFixedTerminalInput input;
+		input.seat_count = state.fixed_betting->seat_count;
+		input.odd_chip_first_seat = root_.odd_chip_first_seat;
+		input.rake_policy = root_.rake_policy;
+		input.flop_seen = state.board_count >= 3U;
+		for (std::size_t player = 0U; player < input.seat_count; ++player)
+		{
+			input.contributions[player] = state.fixed_betting->contributions[player];
+			input.folded[player] = state.fixed_betting->folded[player];
+		}
+		if (kind == MultiwayNextNodeKind::FoldTerminal)
+		{
+			MultiwayFixedTerminalScratch scratch;
+			MultiwayFixedTerminalResult result;
+			settle_multiway_terminal_fixed(input, scratch, result);
+			return result.utilities[static_cast<std::size_t>(seat)];
+		}
+		const bool showdown_ready = kind == MultiwayNextNodeKind::ShowdownTerminal ||
+			(kind == MultiwayNextNodeKind::BoardRunout && state.board_count == 5U);
+		if (!showdown_ready)
+			throw std::logic_error("multiway terminal resolution requires a fold terminal or completed showdown");
+
+		for (std::size_t player = 0U; player < input.seat_count; ++player)
+		{
+			std::array<std::uint8_t, 7> cards{};
+			std::copy_n(state.board, state.board_count, cards.begin());
 			cards[5] = private_deal.deal_.holes[player][0];
 			cards[6] = private_deal.deal_.holes[player][1];
 			input.strengths[player] = Strength::evaluate_7(cards);

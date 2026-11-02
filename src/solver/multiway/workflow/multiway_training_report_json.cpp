@@ -617,6 +617,7 @@ namespace texas::solver::multiway::training_report_detail
 			write_component("discovery_public_state_stream", snapshot.discovery_public_state_stream);
 			write_component("discovery_row_stream", snapshot.discovery_row_stream);
 			write_component("worker_action_menu_scratch", snapshot.worker_action_menu_scratch);
+			write_component("worker_traversal_scratch", snapshot.worker_traversal_scratch);
 			write_component("discovery_merge_scratch", snapshot.discovery_merge_scratch);
 			write_component("batch_runner_scratch", snapshot.batch_runner_scratch);
 			write_component("coordinator_merge_scratch", snapshot.coordinator_merge_scratch);
@@ -642,6 +643,7 @@ namespace texas::solver::multiway::training_report_detail
 				write_worker_component("discovery_public_states", worker_snapshot.discovery_public_states);
 				write_worker_component("discovery_rows", worker_snapshot.discovery_rows);
 				write_worker_component("action_menu_scratch", worker_snapshot.action_menu_scratch);
+				write_worker_component("traversal_scratch", worker_snapshot.traversal_scratch);
 				write_worker_component("total", worker_snapshot.total);
 				output << '}';
 			}

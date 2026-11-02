@@ -1,5 +1,6 @@
 #include "solver/multiway/workflow/multiway_workflow_config.hpp"
 #include "solver/multiway/engine/multiway_solver.hpp"
+#include "solver/multiway/engine/multiway_traversal.hpp"
 #include "multiway_workflow_config_detail.hpp"
 
 #include <algorithm>
@@ -209,6 +210,8 @@ namespace texas::solver::multiway
 			apply_multiway_workflow_external_storage_config(config, solver_limits);
 		}
 		MultiwayMemoryInputs memory_inputs;
+		memory_inputs.traversal_scratch_bytes_per_worker =
+			multiway_traversal_scratch_bytes(config.max_decision_depth);
 		memory_inputs.disk_output_bytes = config.disk_space_requirement_bytes;
 		if (solver_limits.storage_backend == MultiwaySolverLimits::StorageBackend::ExternalCompactInt32)
 		{

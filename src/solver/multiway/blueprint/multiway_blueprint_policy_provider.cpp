@@ -3,6 +3,7 @@
 #include "core/fingerprint.hpp"
 #include "solver/multiway/abstraction/multiway_public_builder.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -40,6 +41,21 @@ namespace texas::solver::multiway
 		std::uint32_t bucket, std::uint64_t action_menu_id,
 		std::uint64_t trajectory_id,
 		const MultiwayPublicStateDescriptor* public_state) noexcept
+	{
+		if (public_state == nullptr)
+		{
+			record_view(status, infoset, bucket, action_menu_id, trajectory_id, nullptr);
+			return;
+		}
+		const auto view = MultiwayPublicBuilder::view_of(*public_state);
+		record_view(status, infoset, bucket, action_menu_id, trajectory_id, &view);
+	}
+
+	void MultiwayBlueprintLookupAudit::record_view(
+		MultiwayBlueprintLookupStatus status, MultiwayInfosetId infoset,
+		std::uint32_t bucket, std::uint64_t action_menu_id,
+		std::uint64_t trajectory_id,
+		const MultiwayPublicStateView* public_state) noexcept
 	{
 		const auto lookup_ordinal = lookup_ordinal_;
 		if (diagnostic_sample_limit_ != 0U
@@ -96,79 +112,133 @@ namespace texas::solver::multiway
 		sample.infoset = infoset;
 		sample.bucket = bucket;
 		sample.action_menu_id = action_menu_id;
-		sample.canonical_history_id = public_state->canonical_history_id;
-		sample.street = static_cast<std::uint8_t>(public_state->betting.street);
-		sample.identity_context_complete = true;
-		if (public_state->id != infoset.public_state
-			|| public_state->legal_actions.empty()
-			|| public_state->legal_actions.front().action_menu_id != action_menu_id)
-			sample.identity_context_complete = false;
-
-		if (public_state->board.size() > sample.board.size())
-			sample.identity_context_complete = false;
-		sample.board_count = static_cast<std::uint8_t>(public_state->board.size() < sample.board.size()
-				? public_state->board.size()
-				: sample.board.size());
-		for (std::size_t index = 0U; index < sample.board_count; ++index)
-			sample.board[index] = public_state->board[index];
-
-		const auto seat_count = public_state->betting.stacks.size();
-		const bool seat_vectors_match = public_state->betting.contributions.size() == seat_count
-			&& public_state->betting.street_contributions.size() == seat_count
-			&& public_state->betting.folded.size() == seat_count
-			&& public_state->betting.all_in.size() == seat_count
-			&& public_state->betting.may_raise.size() == seat_count
-			&& public_state->betting.pending.size() == seat_count
-			&& public_state->betting.has_acted.size() == seat_count
-			&& public_state->betting.bet_faced_when_acted.size() == seat_count;
-		if (seat_count > sample.stacks.size() || !seat_vectors_match)
-			sample.identity_context_complete = false;
-		if (seat_count > sample.stacks.size() || !seat_vectors_match)
-			sample.seat_count = 0U;
-		else
-			sample.seat_count = static_cast<std::uint8_t>(seat_count);
-		for (std::size_t index = 0U; index < sample.seat_count; ++index)
+		sample.identity_context_complete = public_state != nullptr &&
+			public_state->id != nullptr && public_state->canonical_history_id != nullptr &&
+			((public_state->betting == nullptr) != (public_state->fixed_betting == nullptr)) &&
+			(public_state->board_count == 0U || public_state->board != nullptr) &&
+			(public_state->history_count == 0U || public_state->history != nullptr) &&
+			(public_state->legal_action_count == 0U || public_state->legal_actions != nullptr);
+		if (public_state != nullptr)
 		{
-			sample.stacks[index] = public_state->betting.stacks[index];
-			sample.contributions[index] = public_state->betting.contributions[index];
-			sample.street_contributions[index] = public_state->betting.street_contributions[index];
-			sample.folded[index] = static_cast<std::uint8_t>(public_state->betting.folded[index]);
-			sample.all_in[index] = static_cast<std::uint8_t>(public_state->betting.all_in[index]);
-			sample.may_raise[index] = static_cast<std::uint8_t>(public_state->betting.may_raise[index]);
-			sample.pending[index] = static_cast<std::uint8_t>(public_state->betting.pending[index]);
-			sample.has_acted[index] = static_cast<std::uint8_t>(public_state->betting.has_acted[index]);
-			sample.bet_faced_when_acted[index] = public_state->betting.bet_faced_when_acted[index];
+			if (public_state->canonical_history_id != nullptr)
+				sample.canonical_history_id = *public_state->canonical_history_id;
+			if (public_state->id == nullptr || *public_state->id != infoset.public_state ||
+				public_state->legal_action_count == 0U || public_state->legal_actions == nullptr ||
+				public_state->legal_actions[0U].action_menu_id != action_menu_id)
+				sample.identity_context_complete = false;
+			if (public_state->board_count > sample.board.size())
+				sample.identity_context_complete = false;
+			sample.board_count = static_cast<std::uint8_t>(
+				public_state->board_count < sample.board.size()
+					? public_state->board_count
+					: sample.board.size());
+			if (sample.board_count != 0U && public_state->board != nullptr)
+				std::copy_n(public_state->board, sample.board_count, sample.board.begin());
+
+			const bool dynamic_betting = public_state->betting != nullptr;
+			const auto seat_count = dynamic_betting
+				? public_state->betting->stacks.size()
+				: public_state->fixed_betting == nullptr
+				? 0U
+				: static_cast<std::size_t>(public_state->fixed_betting->seat_count);
+			bool seat_vectors_match = seat_count <= sample.stacks.size();
+			if (dynamic_betting)
+			{
+				const auto& betting = *public_state->betting;
+				seat_vectors_match = seat_vectors_match &&
+					betting.contributions.size() == seat_count &&
+					betting.street_contributions.size() == seat_count &&
+					betting.folded.size() == seat_count &&
+					betting.all_in.size() == seat_count &&
+					betting.may_raise.size() == seat_count &&
+					betting.pending.size() == seat_count &&
+					betting.has_acted.size() == seat_count &&
+					betting.bet_faced_when_acted.size() == seat_count;
+			}
+			else if (public_state->fixed_betting != nullptr)
+				seat_vectors_match = seat_vectors_match && seat_count >= 2U &&
+					seat_count <= kMultiwayFixedMaxSeats;
+			if (!seat_vectors_match)
+				sample.identity_context_complete = false;
+			sample.seat_count = seat_vectors_match ? static_cast<std::uint8_t>(seat_count) : 0U;
+			for (std::size_t index = 0U; index < sample.seat_count; ++index)
+			{
+				if (dynamic_betting)
+				{
+					const auto& betting = *public_state->betting;
+					sample.stacks[index] = betting.stacks[index];
+					sample.contributions[index] = betting.contributions[index];
+					sample.street_contributions[index] = betting.street_contributions[index];
+					sample.folded[index] = static_cast<std::uint8_t>(betting.folded[index]);
+					sample.all_in[index] = static_cast<std::uint8_t>(betting.all_in[index]);
+					sample.may_raise[index] = static_cast<std::uint8_t>(betting.may_raise[index]);
+					sample.pending[index] = static_cast<std::uint8_t>(betting.pending[index]);
+					sample.has_acted[index] = static_cast<std::uint8_t>(betting.has_acted[index]);
+					sample.bet_faced_when_acted[index] = betting.bet_faced_when_acted[index];
+				}
+				else
+				{
+					const auto& betting = *public_state->fixed_betting;
+					sample.stacks[index] = betting.stacks[index];
+					sample.contributions[index] = betting.contributions[index];
+					sample.street_contributions[index] = betting.street_contributions[index];
+					sample.folded[index] = static_cast<std::uint8_t>(betting.folded[index]);
+					sample.all_in[index] = static_cast<std::uint8_t>(betting.all_in[index]);
+					sample.may_raise[index] = static_cast<std::uint8_t>(betting.may_raise[index]);
+					sample.pending[index] = static_cast<std::uint8_t>(betting.pending[index]);
+					sample.has_acted[index] = static_cast<std::uint8_t>(betting.has_acted[index]);
+					sample.bet_faced_when_acted[index] = betting.bet_faced_when_acted[index];
+				}
+			}
+			if (dynamic_betting)
+			{
+				const auto& betting = *public_state->betting;
+				sample.current_player = betting.current_player;
+				sample.last_aggressor = betting.last_aggressor;
+				sample.current_bet = betting.current_bet;
+				sample.last_full_raise_size = betting.last_full_raise_size;
+				sample.big_blind = betting.big_blind;
+				sample.street = static_cast<std::uint8_t>(betting.street);
+			}
+			else if (public_state->fixed_betting != nullptr)
+			{
+				const auto& betting = *public_state->fixed_betting;
+				sample.current_player = betting.current_player;
+				sample.last_aggressor = betting.last_aggressor;
+				sample.current_bet = betting.current_bet;
+				sample.last_full_raise_size = betting.last_full_raise_size;
+				sample.big_blind = betting.big_blind;
+				sample.street = static_cast<std::uint8_t>(betting.street);
+			}
+
+			if (public_state->history_count > sample.history.size() ||
+				public_state->history_count > std::numeric_limits<std::uint32_t>::max())
+				sample.identity_context_complete = false;
+			sample.history_count = static_cast<std::uint32_t>(
+				public_state->history_count <= std::numeric_limits<std::uint32_t>::max()
+					? public_state->history_count
+					: std::numeric_limits<std::uint32_t>::max());
+			sample.history_stored_count = static_cast<std::uint8_t>(
+				public_state->history_count < sample.history.size()
+					? public_state->history_count
+					: sample.history.size());
+			if (sample.history_stored_count != 0U && public_state->history != nullptr)
+				std::copy_n(public_state->history, sample.history_stored_count, sample.history.begin());
+
+			if (public_state->legal_action_count > sample.legal_actions.size())
+				sample.identity_context_complete = false;
+			sample.legal_action_count = static_cast<std::uint8_t>(
+				public_state->legal_action_count < sample.legal_actions.size()
+					? public_state->legal_action_count
+					: sample.legal_actions.size());
+			if (sample.legal_action_count != 0U && public_state->legal_actions != nullptr)
+				std::copy_n(public_state->legal_actions, sample.legal_action_count,
+					sample.legal_actions.begin());
 		}
-		sample.current_player = public_state->betting.current_player;
-		sample.last_aggressor = public_state->betting.last_aggressor;
-		sample.current_bet = public_state->betting.current_bet;
-		sample.last_full_raise_size = public_state->betting.last_full_raise_size;
-		sample.big_blind = public_state->betting.big_blind;
-
-		if (public_state->history.size() > sample.history.size()
-			|| public_state->history.size() > std::numeric_limits<std::uint32_t>::max())
-			sample.identity_context_complete = false;
-		sample.history_count = static_cast<std::uint32_t>(public_state->history.size() <= std::numeric_limits<std::uint32_t>::max()
-				? public_state->history.size()
-				: std::numeric_limits<std::uint32_t>::max());
-		sample.history_stored_count = static_cast<std::uint8_t>(public_state->history.size() < sample.history.size()
-				? public_state->history.size()
-				: sample.history.size());
-		for (std::size_t index = 0U; index < sample.history_stored_count; ++index)
-			sample.history[index] = public_state->history[index];
-
-		if (public_state->legal_actions.size() > sample.legal_actions.size())
-			sample.identity_context_complete = false;
-		sample.legal_action_count = static_cast<std::uint8_t>(public_state->legal_actions.size() < sample.legal_actions.size()
-				? public_state->legal_actions.size()
-				: sample.legal_actions.size());
-		for (std::size_t index = 0U; index < sample.legal_action_count; ++index)
-			sample.legal_actions[index] = public_state->legal_actions[index];
 		if (sample.identity_context_complete)
 		{
-			sample.reconstructed_public_state_id = MultiwayPublicBuilder::stable_public_state_id(
-				public_state->betting, public_state->board, public_state->history,
-				public_state->legal_actions);
+			sample.reconstructed_public_state_id =
+				MultiwayPublicBuilder::stable_public_state_id(*public_state);
 			sample.identity_context_complete =
 				sample.reconstructed_public_state_id == infoset.public_state.value;
 		}

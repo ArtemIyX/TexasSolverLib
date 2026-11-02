@@ -256,11 +256,28 @@ namespace texas::solver::multiway
 		}
 		for (std::uint32_t worker = 0; worker < worker_count_; ++worker)
 		{
-			worker_scratch_.emplace_back(worker, stream_capacities_);
+			worker_scratch_.emplace_back(worker, stream_capacities_, traversal_);
 			worker_stream_views_.push_back(&worker_scratch_.back().stream);
 			continuation_stream_views_.push_back(&worker_scratch_.back().continuation_stream);
 			discovery_stream_views_.push_back(&worker_scratch_.back().discovery);
-			threads_.emplace_back(&MultiwayRootBatchRunner::worker_loop, this, worker);
+		}
+		try
+		{
+			for (std::uint32_t worker = 0; worker < worker_count_; ++worker)
+				threads_.emplace_back(&MultiwayRootBatchRunner::worker_loop, this, worker);
+		}
+		catch (...)
+		{
+			{
+				std::lock_guard<std::mutex> lock(pool_mutex_);
+				stop_workers_ = true;
+			}
+			for (const auto& work_cv : worker_work_cvs_)
+				work_cv->notify_one();
+			for (auto& thread : threads_)
+				if (thread.joinable())
+					thread.join();
+			throw;
 		}
 	}
 
@@ -302,11 +319,46 @@ namespace texas::solver::multiway
 			result.workers[index].discovery_rows.add_buffer(rows.size(), rows.capacity(), sizeof(MultiwaySparseRowShape));
 			result.workers[index].action_menu_scratch.add_buffer(
 				scratch.action_menu_scratch.size(), scratch.action_menu_scratch.capacity(), sizeof(MultiwayActionDescriptor));
+			const auto& traversal_scratch = scratch.traversal_scratch;
+			result.workers[index].traversal_scratch.add_buffer(
+				1U, 1U, sizeof(MultiwayTraversalScratch));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.history.size(), traversal_scratch.history.capacity(), sizeof(MultiwayPublicHistoryEntry));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.board.size(), traversal_scratch.board.capacity(), sizeof(std::uint8_t));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.incoming_edge.dealt_cards.size(),
+				traversal_scratch.incoming_edge.dealt_cards.capacity(), sizeof(std::uint8_t));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.incoming_edge.transition_board.size(),
+				traversal_scratch.incoming_edge.transition_board.capacity(), sizeof(std::uint8_t));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.stacks.size(), traversal_scratch.leaf_betting.stacks.capacity(), sizeof(int));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.contributions.size(), traversal_scratch.leaf_betting.contributions.capacity(), sizeof(int));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.street_contributions.size(), traversal_scratch.leaf_betting.street_contributions.capacity(), sizeof(int));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.folded.size(), traversal_scratch.leaf_betting.folded.capacity(), sizeof(bool));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.all_in.size(), traversal_scratch.leaf_betting.all_in.capacity(), sizeof(bool));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.may_raise.size(), traversal_scratch.leaf_betting.may_raise.capacity(), sizeof(bool));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.pending.size(), traversal_scratch.leaf_betting.pending.capacity(), sizeof(bool));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.has_acted.size(), traversal_scratch.leaf_betting.has_acted.capacity(), sizeof(bool));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_betting.bet_faced_when_acted.size(),
+				traversal_scratch.leaf_betting.bet_faced_when_acted.capacity(), sizeof(int));
+			result.workers[index].traversal_scratch.add_buffer(
+				traversal_scratch.leaf_board.size(), traversal_scratch.leaf_board.capacity(), sizeof(std::uint8_t));
 			result.workers[index].total = result.workers[index].regret_delta_stream;
 			result.workers[index].total.accumulate(result.workers[index].continuation_delta_stream);
 			result.workers[index].total.accumulate(result.workers[index].discovery_public_states);
 			result.workers[index].total.accumulate(result.workers[index].discovery_rows);
 			result.workers[index].total.accumulate(result.workers[index].action_menu_scratch);
+			result.workers[index].total.accumulate(result.workers[index].traversal_scratch);
 			result.workers[index].total.grouping_only = true;
 		}
 		result.stream_views.add_buffer(worker_stream_views_.size(), worker_stream_views_.capacity(), sizeof(const MultiwayWorkerDeltaStream*));
@@ -330,7 +382,9 @@ namespace texas::solver::multiway
 		}
 		result.discovery_outputs.add_buffer(discovery_rows_.size(), discovery_rows_.capacity(), sizeof(MultiwaySparseRowShape));
 		result.worker_batches.add_buffer(worker_batches_.size(), worker_batches_.capacity(), sizeof(MultiwayWorkerBatch));
-		result.thread_scratch.add_buffer(worker_scratch_.size(), worker_scratch_.capacity(), sizeof(WorkerScratch));
+		result.thread_scratch.add_buffer(
+			worker_scratch_.size(), worker_scratch_.capacity(),
+			sizeof(WorkerScratch) - sizeof(MultiwayTraversalScratch));
 		result.thread_scratch.add_buffer(threads_.size(), threads_.capacity(), sizeof(std::thread));
 		result.thread_scratch.add_buffer(worker_work_cvs_.size(), worker_work_cvs_.capacity(), sizeof(std::unique_ptr<std::condition_variable>));
 		result.thread_scratch.add_buffer(worker_affinity_groups_.size(), worker_affinity_groups_.capacity(), sizeof(std::uint16_t));
@@ -470,7 +524,8 @@ namespace texas::solver::multiway
 									active_batch_number_,
 									nullptr,
 									&scratch.action_menu_scratch,
-									immutable_epochs_ ? &scratch.discovery : nullptr);
+									immutable_epochs_ ? &scratch.discovery : nullptr,
+									&scratch.traversal_scratch);
 								scratch.peak_regret_delta_entries = std::max(
 									scratch.peak_regret_delta_entries, static_cast<std::uint64_t>(scratch.stream.size()));
 								scratch.peak_continuation_delta_entries = std::max(

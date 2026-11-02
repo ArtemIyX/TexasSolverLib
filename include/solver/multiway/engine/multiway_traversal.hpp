@@ -24,6 +24,7 @@
 #include <condition_variable>
 #include <exception>
 #include <memory>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -40,6 +41,81 @@ namespace texas::solver::multiway
 	// The production abstraction emits at most five entries; one exact off-tree
 	// insertion needs six. Two spare entries keep the boundary explicit.
 	inline constexpr std::size_t MULTIWAY_MAX_TRAVERSAL_ACTIONS = MULTIWAY_MAX_ABSTRACTED_ACTIONS;
+	inline constexpr std::size_t MULTIWAY_MAX_TRAVERSAL_FRAMES =
+		MULTIWAY_MAX_DECISION_DEPTH + 2U * MULTIWAY_MAX_PUBLIC_CHANCE_DEPTH + 2U;
+
+	/** Bounded, owning-free public state stored at one traversal recursion depth. */
+#pragma pack(push, 8)
+	struct MultiwayTraversalFrame
+	{
+		MultiwayPublicStateId id{};
+		MultiwayPublicStateId parent_id{};
+		std::uint64_t canonical_history_id = 0U;
+		MultiwayPublicParentEdgeKind incoming_kind = MultiwayPublicParentEdgeKind::None;
+		MultiwayActionDescriptor incoming_action{};
+		std::uint8_t dealt_card = 0U;
+		std::array<std::uint8_t, 3U> dealt_cards{};
+		std::uint8_t dealt_card_count = 0U;
+		std::array<std::uint8_t, 5U> transition_board{};
+		std::uint8_t transition_board_count = 0U;
+		MultiwayFixedState betting{};
+		std::array<std::uint8_t, 5U> board{};
+		std::uint8_t board_count = 0U;
+		MultiwayBoardRunoutState board_runout{};
+		std::array<MultiwayActionDescriptor, MULTIWAY_MAX_TRAVERSAL_ACTIONS> legal_actions{};
+		std::uint8_t legal_action_count = 0U;
+		std::size_t history_count = 0U;
+
+		void copy_incoming_edge(const MultiwayPublicParentEdge& edge);
+		void write_incoming_edge(MultiwayPublicParentEdge& edge) const;
+		[[nodiscard]] MultiwayPublicStateView view(
+			const std::vector<MultiwayPublicHistoryEntry>& history,
+			const MultiwayPublicParentEdge& edge) const noexcept;
+		[[nodiscard]] MultiwayPublicStateDescriptor materialize(
+			const std::vector<MultiwayPublicHistoryEntry>& history,
+			MultiwayPublicParentEdge& edge) const;
+		void refresh_identity(
+			const std::vector<MultiwayPublicHistoryEntry>& history,
+			MultiwayPublicParentEdge& edge);
+	};
+#pragma pack(pop)
+
+	/** Reusable dynamic scratch backing bounded worker traversal frames. */
+#pragma pack(push, 8)
+	struct MultiwayTraversalScratch
+	{
+		std::array<MultiwayTraversalFrame, MULTIWAY_MAX_TRAVERSAL_FRAMES> frames{};
+		std::vector<MultiwayPublicHistoryEntry> history;
+		std::vector<std::uint8_t> board;
+		MultiwayPublicParentEdge incoming_edge;
+		MultiwayBettingSnapshot leaf_betting;
+		std::vector<std::uint8_t> leaf_board;
+	};
+#pragma pack(pop)
+
+	[[nodiscard]] inline std::uint64_t multiway_traversal_scratch_bytes(
+		std::uint64_t history_capacity) noexcept
+	{
+		std::uint64_t total = sizeof(MultiwayTraversalScratch);
+		const auto add_buffer = [&total](std::uint64_t count, std::uint64_t element_size) noexcept {
+			if (count != 0U && element_size > std::numeric_limits<std::uint64_t>::max() / count)
+			{
+				total = std::numeric_limits<std::uint64_t>::max();
+				return;
+			}
+			const auto bytes = count * element_size;
+			if (bytes > std::numeric_limits<std::uint64_t>::max() - total)
+				total = std::numeric_limits<std::uint64_t>::max();
+			else
+				total += bytes;
+		};
+		add_buffer(history_capacity, sizeof(MultiwayPublicHistoryEntry));
+		add_buffer(5U + 3U + 5U + 5U, sizeof(std::uint8_t));
+		add_buffer(4U * kMultiwayFixedMaxSeats, sizeof(int));
+		add_buffer(5U * kMultiwayFixedMaxSeats, sizeof(bool));
+		add_buffer(MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U, sizeof(MultiwayActionDescriptor));
+		return total;
+	}
 
 	/** Bounded worker-local stream of newly discovered states and solver rows. */
 	class MultiwayDiscoveryStream
@@ -218,7 +294,11 @@ namespace texas::solver::multiway
 			std::uint64_t batch_number = 0U,
 			MultiwayBlueprintLookupAudit* lookup_audit = nullptr,
 			std::vector<MultiwayActionDescriptor>* action_menu_scratch = nullptr,
-			MultiwayDiscoveryStream* discovery_stream = nullptr) const;
+			MultiwayDiscoveryStream* discovery_stream = nullptr,
+			MultiwayTraversalScratch* traversal_scratch = nullptr) const;
+
+		/** @brief Reserves variable-length traversal scratch before worker dispatch. */
+		void prepare_scratch(MultiwayTraversalScratch& scratch) const;
 
 		/** Returns the optional selector used for continuation-policy choices. */
 		[[nodiscard]] const MultiwayFixedContinuationSelector* continuation_selector() const noexcept
@@ -253,20 +333,49 @@ namespace texas::solver::multiway
 		[[nodiscard]] Value emit_decision_deltas(DecisionNodeContext& decision) const;
 
 		[[nodiscard]] Value traverse_decision(
-			const MultiwayPublicStateDescriptor& state,
+			const MultiwayTraversalFrame& state,
 			std::uint32_t decision_depth,
 			std::uint32_t public_chance_depth,
+			std::size_t frame_index,
 			TraversalContext& context) const;
 
 		[[nodiscard]] Value traverse_public_chance(
-			const MultiwayPublicStateDescriptor& state,
+			const MultiwayTraversalFrame& state,
 			std::uint32_t decision_depth,
 			std::uint32_t public_chance_depth,
+			std::size_t frame_index,
 			TraversalContext& context) const;
 
 		[[nodiscard]] Value evaluate_leaf(
-			const MultiwayPublicStateDescriptor& state,
+			const MultiwayTraversalFrame& state,
 			TraversalContext& context) const;
+
+		[[nodiscard]] bool run_with_scratch(
+			PlayerId traverser,
+			std::uint64_t trajectory_id,
+			std::uint64_t seed,
+			MultiwayWorkerDeltaStream& stream,
+			double iteration_weight,
+			MultiwaySearchProfile* profile,
+			MultiwayContinuationDeltaStream* continuation_stream,
+			std::uint64_t batch_number,
+			MultiwayBlueprintLookupAudit* lookup_audit,
+			std::vector<MultiwayActionDescriptor>* action_menu_scratch,
+			MultiwayDiscoveryStream* discovery_stream,
+			MultiwayTraversalScratch& traversal_scratch) const;
+
+		[[nodiscard]] bool run_with_local_scratch(
+			PlayerId traverser,
+			std::uint64_t trajectory_id,
+			std::uint64_t seed,
+			MultiwayWorkerDeltaStream& stream,
+			double iteration_weight,
+			MultiwaySearchProfile* profile,
+			MultiwayContinuationDeltaStream* continuation_stream,
+			std::uint64_t batch_number,
+			MultiwayBlueprintLookupAudit* lookup_audit,
+			std::vector<MultiwayActionDescriptor>* action_menu_scratch,
+			MultiwayDiscoveryStream* discovery_stream) const;
 
 		MultiwaySolverCoordinator* coordinator_ = nullptr;
 		const MultiwayRootSnapshot* root_ = nullptr;
@@ -475,10 +584,14 @@ namespace texas::solver::multiway
 #pragma pack(push, 8)
 		struct alignas(64) WorkerScratch
 		{
-			explicit WorkerScratch(std::size_t worker_index, MultiwayWorkerStreamCapacities capacities)
+			explicit WorkerScratch(
+				std::size_t worker_index,
+				MultiwayWorkerStreamCapacities capacities,
+				const MultiwayRootExternalSamplingTraversal& traversal)
 				: stream(worker_index, capacities.regret_delta_entries), continuation_stream(worker_index, capacities.continuation_delta_entries), discovery(capacities.discovery_public_states, capacities.discovery_rows)
 			{
-				action_menu_scratch.reserve(MULTIWAY_MAX_TRAVERSAL_ACTIONS);
+				action_menu_scratch.reserve(MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
+				traversal.prepare_scratch(traversal_scratch);
 			}
 
 			MultiwayWorkerDeltaStream stream;
@@ -509,6 +622,7 @@ namespace texas::solver::multiway
 			bool affinity_succeeded = false;
 			MultiwayAllocationProbe allocation_probe;
 			std::vector<MultiwayActionDescriptor> action_menu_scratch;
+			MultiwayTraversalScratch traversal_scratch;
 			MultiwaySearchProfile profile{};
 
 			void reset(MultiwaySearchProfileMode profile_mode) noexcept

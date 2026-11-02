@@ -15,6 +15,7 @@
 
 namespace texas::solver::multiway
 {
+	struct MultiwayPublicStateView;
 
 	/** Outcome of looking up a policy row for a runtime action menu. */
 	enum class MultiwayBlueprintLookupStatus : std::uint8_t
@@ -85,6 +86,11 @@ namespace texas::solver::multiway
 			std::uint32_t bucket, std::uint64_t action_menu_id,
 			std::uint64_t trajectory_id = 0U,
 			const MultiwayPublicStateDescriptor* public_state = nullptr) noexcept;
+		/** Records a lookup result from borrowed state without materializing a descriptor. */
+		void record_view(MultiwayBlueprintLookupStatus status, MultiwayInfosetId infoset,
+			std::uint32_t bucket, std::uint64_t action_menu_id,
+			std::uint64_t trajectory_id,
+			const MultiwayPublicStateView* public_state) noexcept;
 		/** Returns a stable fingerprint of recorded lookup outcomes. */
 		[[nodiscard]] std::uint64_t fingerprint() const noexcept;
 		/** Returns the retained bounded diagnostic samples. */

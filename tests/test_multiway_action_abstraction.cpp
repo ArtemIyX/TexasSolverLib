@@ -1,4 +1,5 @@
 #include "solver/multiway/abstraction/multiway_action_abstraction.hpp"
+#include "solver/multiway/engine/multiway_allocation_probe.hpp"
 #include "test_harness.hpp"
 
 namespace
@@ -92,6 +93,52 @@ TEST_CASE(multiway_action_abstraction_reusable_output_matches_value_return)
 		EXPECT_EQ(output[index].target_street_contribution, expected[index].target_street_contribution);
 		EXPECT_EQ(output[index].action_menu_id, expected[index].action_menu_id);
 	}
+}
+
+TEST_CASE(multiway_action_abstraction_fixed_state_matches_snapshot_without_allocations)
+{
+	const auto states = {
+		preflop_root(),
+		preflop_root().apply(texas::MultiwayAction::Bet, 300),
+		flop_root(2U, 10000, 700),
+		flop_root(4U, 1000, 700),
+	};
+	const auto contexts = {
+		texas::MultiwayActionAbstractionContext{},
+		texas::MultiwayActionAbstractionContext{
+			texas::MultiwayPreflopSituation::FacingOpenAndCallers,
+			texas::MultiwayRelativePosition::Unknown},
+		texas::MultiwayActionAbstractionContext{
+			texas::MultiwayPreflopSituation::Auto,
+			texas::MultiwayRelativePosition::Unknown,
+			texas::MultiwayPostflopSizingMode::Contextual},
+	};
+	const texas::MultiwayActionAbstraction abstraction;
+	std::vector<texas::MultiwayActionDescriptor> output;
+	output.reserve(texas::MULTIWAY_MAX_ABSTRACTED_ACTIONS + 8U);
+	for (const auto& state : states)
+	{
+		const auto fixed = texas::make_multiway_fixed_state(state.snapshot());
+		for (const auto& context : contexts)
+		{
+			const auto expected = abstraction.make_legal_actions(state.snapshot(), context);
+			abstraction.make_legal_actions_into(fixed, context, output);
+			EXPECT_EQ(output.size(), expected.size());
+			for (std::size_t index = 0U; index < expected.size(); ++index)
+			{
+				EXPECT_EQ(output[index], expected[index]);
+			}
+		}
+	}
+
+	const auto fixed = texas::make_multiway_fixed_state(flop_root(3U).snapshot());
+	texas::MultiwayAllocationProbe probe;
+	{
+		texas::MultiwayAllocationProbeScope scope(probe);
+		abstraction.make_legal_actions_into(fixed, {}, output);
+	}
+	EXPECT_EQ(probe.snapshot().allocation_count, 0U);
+	EXPECT_EQ(probe.snapshot().allocated_bytes, 0U);
 }
 
 TEST_CASE(multiway_action_abstraction_uses_default_preflop_templates)

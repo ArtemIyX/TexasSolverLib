@@ -72,6 +72,16 @@ namespace texas::solver::multiway
 				: MultiwayPreflopSituation::FacingThreeBetOrMore;
 		}
 
+		MultiwayPreflopSituation inferred_preflop_situation(const MultiwayFixedState& state) noexcept
+		{
+			if (state.current_bet <= state.big_blind)
+				return MultiwayPreflopSituation::Unopened;
+			return static_cast<std::int64_t>(state.current_bet) <=
+					static_cast<std::int64_t>(state.big_blind) * 5
+				? MultiwayPreflopSituation::FacingSingleOpen
+				: MultiwayPreflopSituation::FacingThreeBetOrMore;
+		}
+
 		void normalize_menu(
 			const MultiwayState& state,
 			std::vector<MultiwayActionDescriptor>& menu,
@@ -121,6 +131,91 @@ namespace texas::solver::multiway
 				menu.erase(remove);
 			}
 			menu = MultiwayPublicBuilder::canonicalize_action_menu(state.snapshot(), std::move(menu));
+		}
+
+		void normalize_menu(
+			const MultiwayFixedState& state,
+			std::vector<MultiwayActionDescriptor>& menu,
+			const MultiwayActionDescriptor* protected_action)
+		{
+			const auto actor = static_cast<std::size_t>(state.current_player);
+			std::size_t unique_count = 0U;
+			for (std::size_t index = 0U; index < menu.size(); ++index)
+			{
+				const auto candidate = menu[index];
+				const auto unique_end = menu.begin() + static_cast<std::ptrdiff_t>(unique_count);
+				const auto duplicate = std::find_if(menu.begin(), unique_end,
+					[&candidate](const MultiwayActionDescriptor& existing) {
+						return existing.action == candidate.action &&
+							existing.target_street_contribution == candidate.target_street_contribution;
+					});
+				if (duplicate == unique_end)
+				{
+					const auto successor = state.apply(candidate.action, candidate.target_street_contribution);
+					menu[unique_count++] = { candidate.action, 0U,
+						successor.street_contributions[actor], 0U };
+				}
+			}
+			menu.resize(unique_count);
+
+			const auto protected_match = [protected_action](const MultiwayActionDescriptor& action) {
+				return protected_action != nullptr && action.action == protected_action->action &&
+					action.target_street_contribution == protected_action->target_street_contribution;
+			};
+			while (menu.size() > MULTIWAY_MAX_ABSTRACTED_ACTIONS)
+			{
+				auto remove = menu.end();
+				for (auto candidate = menu.begin(); candidate != menu.end(); ++candidate)
+				{
+					if (!is_aggressive(candidate->action) || protected_match(*candidate))
+						continue;
+					const auto candidate_distance = protected_action == nullptr
+						? candidate->target_street_contribution
+						: std::abs(candidate->target_street_contribution - protected_action->target_street_contribution);
+					const auto remove_distance = remove == menu.end() ? -1 : protected_action == nullptr
+						? remove->target_street_contribution
+						: std::abs(remove->target_street_contribution - protected_action->target_street_contribution);
+					if (remove == menu.end() || candidate_distance > remove_distance ||
+						(candidate_distance == remove_distance &&
+							candidate->target_street_contribution > remove->target_street_contribution))
+					{
+						remove = candidate;
+					}
+				}
+				if (remove == menu.end())
+					throw std::length_error("multiway action abstraction cannot compact required legal actions");
+				menu.erase(remove);
+			}
+
+			const auto legal = state.legal_actions();
+			for (auto& candidate : menu)
+			{
+				if (candidate.target_street_contribution < 0 ||
+					std::find(legal.actions.begin(), legal.actions.begin() + legal.count,
+						candidate.action) == legal.actions.begin() + legal.count)
+				{
+					throw std::invalid_argument("multiway public builder menu contains an illegal action");
+				}
+				const auto successor = state.apply(candidate.action, candidate.target_street_contribution);
+				candidate.action_index = 0U;
+				candidate.target_street_contribution = successor.street_contributions[actor];
+				candidate.action_menu_id = 0U;
+			}
+			std::sort(menu.begin(), menu.end(), [](const auto& left, const auto& right) {
+				if (left.action != right.action)
+					return static_cast<std::uint8_t>(left.action) < static_cast<std::uint8_t>(right.action);
+				return left.target_street_contribution < right.target_street_contribution;
+			});
+			menu.erase(std::unique(menu.begin(), menu.end(), [](const auto& left, const auto& right) {
+				return left.action == right.action &&
+					left.target_street_contribution == right.target_street_contribution;
+			}), menu.end());
+			const auto menu_id = MultiwayPublicBuilder::stable_action_menu_id(menu.data(), menu.size());
+			for (std::size_t index = 0U; index < menu.size(); ++index)
+			{
+				menu[index].action_index = static_cast<std::uint32_t>(index);
+				menu[index].action_menu_id = menu_id;
+			}
 		}
 
 	} // namespace
@@ -515,6 +610,210 @@ namespace texas::solver::multiway
 		if (has_action(MultiwayAction::AllIn))
 			append(MultiwayAction::AllIn, 0);
 		normalize_menu(state, result, nullptr);
+	}
+
+	void MultiwayActionAbstraction::make_legal_actions_into(
+		const MultiwayFixedState& betting,
+		MultiwayActionAbstractionContext context,
+		std::vector<MultiwayActionDescriptor>& result) const
+	{
+		betting.validate();
+		const auto actor_id = betting.current_player;
+		if (actor_id < 0 || static_cast<std::size_t>(actor_id) >= betting.seat_count)
+			throw std::invalid_argument("multiway action abstraction requires an acting player");
+		const auto actor = static_cast<std::size_t>(actor_id);
+		const auto base_actions = betting.legal_actions();
+		int pot = 0;
+		std::size_t live_count = 0U;
+		for (std::size_t seat = 0U; seat < betting.seat_count; ++seat)
+		{
+			pot += betting.contributions[seat];
+			live_count += betting.folded[seat] ? 0U : 1U;
+		}
+		const auto actor_contribution = betting.street_contributions[actor];
+		const auto all_in_target = actor_contribution + betting.stacks[actor];
+
+		result.clear();
+		result.reserve(MULTIWAY_MAX_ABSTRACTED_ACTIONS + 8U);
+		const auto append = [&](MultiwayAction action, int target) {
+			const auto successor = betting.apply(action, target);
+			const auto actual_target = successor.street_contributions[actor];
+			const auto duplicate = std::find_if(result.begin(), result.end(),
+				[action, actual_target](const MultiwayActionDescriptor& existing) {
+					return existing.action == action &&
+						existing.target_street_contribution == actual_target;
+				});
+			if (duplicate == result.end())
+				result.push_back({ action, 0U, actual_target, 0U });
+		};
+		const auto append_aggressive = [&](MultiwayAction action, int target) {
+			const auto clipped = std::min(all_in_target, target);
+			if (clipped > betting.current_bet && clipped < all_in_target)
+				append(action, clipped);
+		};
+		const auto has_action = [&base_actions](MultiwayAction action) {
+			return std::find(base_actions.actions.begin(),
+				base_actions.actions.begin() + base_actions.count, action) !=
+				base_actions.actions.begin() + base_actions.count;
+		};
+		for (std::size_t index = 0U; index < base_actions.count; ++index)
+		{
+			const auto action = base_actions.actions[index];
+			if (action != MultiwayAction::AllIn && !is_aggressive(action))
+				append(action, 0);
+		}
+		if (betting.street == Street::Preflop)
+		{
+			const auto situation = context.preflop_situation == MultiwayPreflopSituation::Auto
+				? inferred_preflop_situation(betting)
+				: context.preflop_situation;
+			const auto aggressive = has_action(MultiwayAction::Bet)
+				? MultiwayAction::Bet
+				: MultiwayAction::Raise;
+			if (has_action(aggressive))
+			{
+				switch (situation)
+				{
+					case MultiwayPreflopSituation::Auto:
+						break;
+					case MultiwayPreflopSituation::Unopened:
+						for (const auto size : config_.unopened_raise_to_big_blind_basis_points)
+							append_aggressive(aggressive, saturated_multiply_divide(betting.big_blind, size));
+						break;
+					case MultiwayPreflopSituation::FacingSingleOpen:
+					{
+						const auto size = context.relative_position == MultiwayRelativePosition::OutOfPosition
+							? config_.single_open_out_of_position_basis_points
+							: config_.single_open_in_position_basis_points;
+						append_aggressive(aggressive, saturated_multiply_divide(betting.current_bet, size));
+						break;
+					}
+					case MultiwayPreflopSituation::FacingOpenAndCallers:
+					{
+						std::size_t matching_contributions = 0U;
+						for (std::size_t seat = 0U; seat < betting.seat_count; ++seat)
+							matching_contributions += betting.street_contributions[seat] == betting.current_bet ? 1U : 0U;
+						const auto caller_count = std::max(1, static_cast<int>(matching_contributions) - 1);
+						const auto increment = static_cast<std::int64_t>(betting.big_blind) *
+							config_.open_caller_increment_big_blind_basis_points * caller_count / 10000;
+						const auto squeeze = std::max(saturated_add(betting.current_bet, betting.last_full_raise_size),
+							saturated_add(betting.current_bet, static_cast<int>(std::min<std::int64_t>(
+								increment, std::numeric_limits<int>::max() - betting.current_bet))));
+						append_aggressive(aggressive, squeeze);
+						const auto call = betting.current_bet - actor_contribution;
+						append_aggressive(aggressive,
+							saturated_add(saturated_add(betting.current_bet, pot), call));
+						break;
+					}
+					case MultiwayPreflopSituation::FacingThreeBetOrMore:
+						append_aggressive(aggressive,
+							saturated_multiply_divide(betting.current_bet,
+								config_.three_bet_or_more_basis_points));
+						break;
+				}
+			}
+		}
+		else
+		{
+			const auto first_bet_count = live_count <= 2U ? config_.heads_up_first_bet_count
+				: live_count == 3U ? config_.three_way_first_bet_count
+				: config_.multiway_first_bet_count;
+			if (context.postflop_sizing == MultiwayPostflopSizingMode::Compatibility)
+			{
+				if (has_action(MultiwayAction::Bet))
+				{
+					for (std::uint8_t index = 0U; index < first_bet_count; ++index)
+					{
+						const auto wager = std::max(betting.last_full_raise_size,
+							saturated_multiply_divide(pot, config_.first_bet_basis_points[index]));
+						append_aggressive(MultiwayAction::Bet,
+							saturated_add(actor_contribution, wager));
+					}
+				}
+				else if (has_action(MultiwayAction::Raise))
+				{
+					const auto call = betting.current_bet - actor_contribution;
+					for (const auto fraction : config_.raise_basis_points)
+					{
+						const auto raise = std::max(betting.last_full_raise_size,
+							saturated_multiply_divide(pot + call, fraction));
+						append_aggressive(MultiwayAction::Raise,
+							saturated_add(betting.current_bet, raise));
+					}
+				}
+			}
+			else
+			{
+				auto effective_stack = betting.stacks[actor];
+				for (std::size_t seat = 0U; seat < betting.seat_count; ++seat)
+				{
+					if (seat != actor && !betting.folded[seat] && !betting.all_in[seat])
+						effective_stack = std::min(effective_stack, betting.stacks[seat]);
+				}
+				const auto low_spr = static_cast<std::int64_t>(effective_stack) * 2 <
+					static_cast<std::int64_t>(pot) * 3;
+				const auto medium_spr = !low_spr && effective_stack <= pot * 4;
+				if (has_action(MultiwayAction::Bet))
+				{
+					const auto append_first_bet_sizes = [&](const auto& sizes, std::size_t count) {
+						for (std::size_t index = 0U; index < count; ++index)
+						{
+							const auto wager = std::max(betting.last_full_raise_size,
+								saturated_multiply_divide(pot, sizes[index]));
+							append_aggressive(MultiwayAction::Bet,
+								saturated_add(actor_contribution, wager));
+						}
+					};
+					if (low_spr)
+						append_first_bet_sizes(config_.contextual_multiway_first_bet_basis_points, 1U);
+					else if (medium_spr)
+						append_first_bet_sizes(config_.contextual_multiway_first_bet_basis_points, 2U);
+					else if (live_count <= 2U)
+						append_first_bet_sizes(config_.contextual_heads_up_first_bet_basis_points,
+							config_.contextual_heads_up_first_bet_basis_points.size());
+					else if (live_count == 3U)
+						append_first_bet_sizes(config_.contextual_three_way_first_bet_basis_points,
+							config_.contextual_three_way_first_bet_basis_points.size());
+					else
+						append_first_bet_sizes(config_.contextual_multiway_first_bet_basis_points,
+							config_.contextual_multiway_first_bet_basis_points.size());
+				}
+				else if (has_action(MultiwayAction::Raise))
+				{
+					const auto call = betting.current_bet - actor_contribution;
+					append_aggressive(MultiwayAction::Raise,
+						saturated_add(betting.current_bet, betting.last_full_raise_size));
+					if (!low_spr)
+					{
+						const auto count = medium_spr ? 1U : config_.contextual_raise_basis_points.size();
+						for (std::size_t index = 0U; index < count; ++index)
+						{
+							const auto raise = std::max(betting.last_full_raise_size,
+								saturated_multiply_divide(pot + call,
+									config_.contextual_raise_basis_points[index]));
+							append_aggressive(MultiwayAction::Raise,
+								saturated_add(betting.current_bet, raise));
+						}
+					}
+				}
+			}
+		}
+
+		for (const auto action : { MultiwayAction::Bet, MultiwayAction::Raise })
+		{
+			if (!has_action(action) || std::any_of(result.begin(), result.end(), [action](const auto& entry) {
+					return entry.action == action;
+				}))
+				continue;
+			const auto minimum_target = action == MultiwayAction::Bet
+				? saturated_add(actor_contribution, betting.last_full_raise_size)
+				: saturated_add(betting.current_bet, betting.last_full_raise_size);
+			if (minimum_target < all_in_target)
+				append(action, minimum_target);
+		}
+		if (has_action(MultiwayAction::AllIn))
+			append(MultiwayAction::AllIn, 0);
+		normalize_menu(betting, result, nullptr);
 	}
 
 	std::vector<MultiwayActionDescriptor> MultiwayActionAbstraction::insert_exact_observed_action(

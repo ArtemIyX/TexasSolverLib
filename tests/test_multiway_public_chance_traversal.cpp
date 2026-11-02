@@ -320,11 +320,23 @@ TEST_CASE(multiway_public_chance_traversal_same_seed_has_the_same_path_and_delta
 	ChanceTraversalFixture second(2U, 1U, true);
 	texas::MultiwayWorkerDeltaStream first_stream(0U, 256U);
 	texas::MultiwayWorkerDeltaStream second_stream(0U, 256U);
-	EXPECT_TRUE(first.traversal.run(0, 91U, transition_seed, first_stream));
-	EXPECT_TRUE(second.traversal.run(0, 91U, transition_seed, second_stream));
+	std::vector<texas::MultiwayActionDescriptor> first_action_scratch;
+	std::vector<texas::MultiwayActionDescriptor> second_action_scratch;
+	first_action_scratch.reserve(texas::MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
+	second_action_scratch.reserve(texas::MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
+	texas::MultiwayTraversalScratch first_traversal_scratch;
+	texas::MultiwayTraversalScratch second_traversal_scratch;
+	first.traversal.prepare_scratch(first_traversal_scratch);
+	second.traversal.prepare_scratch(second_traversal_scratch);
+	EXPECT_TRUE(first.traversal.run(0, 91U, transition_seed, first_stream, 1.0, nullptr,
+		nullptr, 0U, nullptr, &first_action_scratch, nullptr, &first_traversal_scratch));
+	EXPECT_TRUE(second.traversal.run(0, 91U, transition_seed, second_stream, 1.0, nullptr,
+		nullptr, 0U, nullptr, &second_action_scratch, nullptr, &second_traversal_scratch));
 	EXPECT_TRUE(saw_turn(first.probe));
 	EXPECT_TRUE(saw_turn(second.probe));
 	EXPECT_TRUE(same_deltas(first_stream, second_stream));
+	EXPECT_EQ(first_traversal_scratch.history, first.request.root().public_state.history);
+	EXPECT_EQ(second_traversal_scratch.history, second.request.root().public_state.history);
 	EXPECT_EQ(first.probe.calls, second.probe.calls);
 	EXPECT_EQ(first.probe.streets, second.probe.streets);
 	EXPECT_EQ(first.probe.board_sizes, second.probe.board_sizes);
@@ -380,6 +392,71 @@ TEST_CASE(multiway_public_chance_traversal_enters_next_street_bucket_and_counts_
 	}
 	EXPECT_TRUE(found_turn_row);
 	EXPECT_TRUE(fixture.coordinator.storage().row_count() > 1U);
+}
+
+TEST_CASE(multiway_public_chance_traversal_matches_descriptor_chance_reference)
+{
+	constexpr std::uint64_t seed = 77U;
+	AllInRunoutFixture fixture(texas::Street::Flop, kFlop);
+	texas::MultiwayWorkerDeltaStream stream(0U, 256U);
+	texas::MultiwayDiscoveryStream discoveries(64U, 64U);
+	std::vector<texas::MultiwayActionDescriptor> action_scratch;
+	action_scratch.reserve(texas::MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
+	texas::MultiwayTraversalScratch traversal_scratch;
+	fixture.traversal.prepare_scratch(traversal_scratch);
+	EXPECT_TRUE(fixture.traversal.run(0, 151U, seed, stream, 1.0, nullptr,
+		nullptr, 0U, nullptr, &action_scratch, &discoveries, &traversal_scratch));
+
+	texas::MultiwayTerminalAdapter reference_terminal(fixture.coordinator);
+	const auto private_deal = reference_terminal.sample_private_deal(seed);
+	std::uint64_t reference_random_state = seed;
+	std::vector<texas::MultiwayPublicStateDescriptor> expected;
+	expected.reserve(discoveries.public_state_count());
+	const auto& root = fixture.request.root().public_state;
+	const auto root_state = texas::MultiwayState::from_snapshot(root.betting);
+	for (std::size_t action_index = 0U; action_index < root.legal_actions.size(); ++action_index)
+	{
+		const auto& action = root.legal_actions[action_index];
+		const auto successor = root_state.apply(
+			action.action, action.target_street_contribution);
+		auto next_actions = successor.current_player() >= 0
+			? fixture.abstraction.make_legal_actions(successor.snapshot())
+			: std::vector<texas::MultiwayActionDescriptor>{};
+		auto action_child = texas::MultiwayPublicBuilder::make_action_child(
+			root, static_cast<std::uint32_t>(action_index), successor.snapshot(),
+			std::move(next_actions));
+		fixture.coordinator.admit_public_state(action_child);
+		expected.push_back(action_child);
+
+		if (successor.next_node_kind() != texas::MultiwayNextNodeKind::BoardRunout)
+			continue;
+		auto parent = std::move(action_child);
+		while (parent.board.size() < 5U)
+		{
+			const auto sampled = reference_terminal.sample_public_board_chance(
+				parent.id, private_deal, reference_random_state);
+			auto chance_child = texas::MultiwayPublicBuilder::make_board_chance_child(
+				parent, sampled, {});
+			fixture.coordinator.admit_public_state(chance_child);
+			expected.push_back(chance_child);
+			parent = std::move(chance_child);
+		}
+	}
+
+	EXPECT_EQ(discoveries.public_states().size(), expected.size());
+	for (std::size_t index = 0U; index < expected.size(); ++index)
+	{
+		const auto& actual = discoveries.public_states()[index];
+		EXPECT_TRUE(texas::MultiwaySolverCoordinator::public_state_candidates_compatible(
+			actual, expected[index]));
+		EXPECT_EQ(actual.parent_id, expected[index].parent_id);
+		EXPECT_EQ(actual.incoming_edge.kind, expected[index].incoming_edge.kind);
+		EXPECT_EQ(actual.incoming_edge.action, expected[index].incoming_edge.action);
+		EXPECT_EQ(actual.incoming_edge.dealt_card, expected[index].incoming_edge.dealt_card);
+		EXPECT_EQ(actual.incoming_edge.dealt_cards, expected[index].incoming_edge.dealt_cards);
+		EXPECT_EQ(actual.incoming_edge.transition_board,
+			expected[index].incoming_edge.transition_board);
+	}
 }
 
 TEST_CASE(multiway_public_chance_traversal_all_in_flop_and_turn_run_to_exact_river_terminal)
