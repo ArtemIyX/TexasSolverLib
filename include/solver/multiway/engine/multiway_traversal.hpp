@@ -704,6 +704,11 @@ namespace texas::solver::multiway
 			double iteration_weight = 1.0,
 			std::chrono::steady_clock::time_point deadline =
 				std::chrono::steady_clock::time_point::max());
+		/** Returns active-worker completions for the current or most recent batch. */
+		[[nodiscard]] std::size_t completed_worker_count() const noexcept
+		{
+			return completed_workers_.load(std::memory_order_acquire);
+		}
 		[[nodiscard]] std::uint32_t dynamic_chunk_size() const noexcept { return dynamic_chunk_size_; }
 		[[nodiscard]] MultiwaySchedulerMode scheduler_mode() const noexcept { return scheduler_mode_; }
 		/** Returns per-worker and shared runner memory accounting. */

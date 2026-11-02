@@ -14,10 +14,13 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -141,6 +144,45 @@ namespace
 			request.betting->contributions[traverser] - request.betting->current_bet);
 	}
 
+#pragma pack(push, 8)
+	struct SkewedLeafGate
+	{
+		mutable std::atomic<bool> delayed_worker_entered{ false };
+		mutable std::atomic<bool> other_worker_reached_leaf{ false };
+		mutable std::atomic<bool> release_delayed_worker{ false };
+	};
+#pragma pack(pop)
+
+#pragma pack(push, 8)
+	struct WorkerRunReleaseGuard
+	{
+		std::atomic<bool>& release_gate;
+		std::thread& worker_thread;
+
+		~WorkerRunReleaseGuard()
+		{
+			release_gate.store(true, std::memory_order_release);
+			if (worker_thread.joinable())
+				worker_thread.join();
+		}
+	};
+#pragma pack(pop)
+
+	texas::Value skewed_completion_leaf(
+		const texas::MultiwayLeafEvaluationRequest& request, const void* context) noexcept
+	{
+		const auto& gate = *static_cast<const SkewedLeafGate*>(context);
+		if (request.traverser == 0)
+		{
+			gate.delayed_worker_entered.store(true, std::memory_order_release);
+			while (!gate.release_delayed_worker.load(std::memory_order_acquire))
+				std::this_thread::yield();
+		}
+		else
+			gate.other_worker_reached_leaf.store(true, std::memory_order_release);
+		return deterministic_leaf(request, nullptr);
+	}
+
 	texas::MultiwayModelIdentity training_identity(std::uint32_t workers)
 	{
 		texas::MultiwayBlueprintTrainingConfig config;
@@ -262,6 +304,48 @@ namespace
 	}
 
 #pragma pack(push, 8)
+	struct ExternalRootBucketSnapshot
+	{
+		std::uint8_t action_count = 0U;
+		std::array<std::int32_t, texas::MULTIWAY_MAX_ABSTRACTED_ACTIONS> regrets{};
+		std::array<std::uint64_t, texas::MULTIWAY_MAX_ABSTRACTED_ACTIONS> strategy_masses{};
+	};
+#pragma pack(pop)
+
+	ExternalRootBucketSnapshot read_external_root_bucket(
+		ParallelTrainingFixture& fixture)
+	{
+		using namespace texas::solver::multiway;
+		ExternalRootBucketSnapshot result{};
+		MultiwayExternalRowBinding binding{};
+		{
+			auto lease = fixture.coordinator.acquire_checkpoint_lease();
+			const auto* external = lease.external_storage();
+			EXPECT_TRUE(external != nullptr);
+			if (external == nullptr || !external->compact_storage().lookup_row(
+				fixture.request.root().root_infoset, binding))
+			{
+				EXPECT_TRUE(false);
+				return result;
+			}
+		}
+		result.action_count = binding.action_count();
+		auto epoch = fixture.traversal.begin_external_read_epoch();
+		auto bucket = fixture.coordinator.pin_external_read_bucket_epoch(
+			binding, fixture.request.root().root_bucket, epoch,
+			result.regrets.data(), result.strategy_masses.data());
+		for (std::size_t action = 0U; action < result.action_count; ++action)
+		{
+			const auto cell = action * bucket.page.action_stride + bucket.local_bucket;
+			result.regrets[action] = bucket.page.regrets[cell];
+			result.strategy_masses[action] = bucket.page.strategy_masses[cell];
+		}
+		fixture.coordinator.unpin_external_read_bucket_epoch(bucket);
+		epoch.reset();
+		return result;
+	}
+
+#pragma pack(push, 8)
 	struct BatchProgressCapture
 	{
 		std::vector<std::uint64_t> batches;
@@ -276,6 +360,58 @@ namespace
 		auto& capture = *static_cast<BatchProgressCapture*>(context);
 		capture.batches.push_back(status.batches);
 		capture.trajectories.push_back(status.trajectories);
+	}
+
+	bool corrupt_external_page_record(
+		const std::filesystem::path& storage_directory,
+		std::uint64_t page_generation,
+		std::uint64_t page_id)
+	{
+		const auto pages_directory = storage_directory / "pages";
+		const auto stem = "run_" + std::to_string(page_generation);
+		const auto index_path = pages_directory / (stem + ".idx");
+		const auto data_path = pages_directory / (stem + ".dat");
+		std::error_code error;
+		const auto index_bytes = std::filesystem::file_size(index_path, error);
+		if (error)
+			return false;
+		const auto data_bytes = std::filesystem::file_size(data_path, error);
+		if (error)
+			return false;
+		if (index_bytes == 0U || index_bytes % sizeof(std::uint64_t) != 0U)
+			return false;
+		const auto record_count = index_bytes / sizeof(std::uint64_t);
+		if (record_count == 0U || data_bytes % record_count != 0U)
+			return false;
+		const auto record_bytes = data_bytes / record_count;
+		std::ifstream index(index_path, std::ios::binary);
+		std::fstream data(data_path, std::ios::binary | std::ios::in | std::ios::out);
+		if (!index || !data)
+			return false;
+		for (std::uint64_t record = 0U; record < record_count; ++record)
+		{
+			std::array<std::uint8_t, sizeof(std::uint64_t)> key_bytes{};
+			index.read(reinterpret_cast<char*>(key_bytes.data()),
+				static_cast<std::streamsize>(key_bytes.size()));
+			if (!index)
+				return false;
+			std::uint64_t key = 0U;
+			for (std::size_t byte = 0U; byte < key_bytes.size(); ++byte)
+				key |= static_cast<std::uint64_t>(key_bytes[byte]) << (byte * 8U);
+			if (key != page_id)
+				continue;
+			const auto payload_identity_offset = record * record_bytes + 16U;
+			data.seekg(static_cast<std::streamoff>(payload_identity_offset));
+			char value = 0;
+			data.read(&value, 1);
+			if (!data)
+				return false;
+			value ^= 0x01;
+			data.seekp(static_cast<std::streamoff>(payload_identity_offset));
+			data.write(&value, 1);
+			return static_cast<bool>(data);
+		}
+		return false;
 	}
 
 } // namespace
@@ -340,11 +476,99 @@ TEST_CASE(multiway_external_read_epoch_releases_after_runner_cancellation)
 		texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
 		false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U,
 		external_config);
+	fixture.trainer.run_batches(1U, 32U, 0x77U);
 	const auto deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
 	const auto result = fixture.runner.run(0U, 1U, 0x77U, 1.0, deadline);
 	EXPECT_EQ(result.trajectories_attempted, 0U);
 	EXPECT_TRUE(!result.clean);
-	EXPECT_EQ(fixture.coordinator.prune_negative_regrets(), 0U);
+	const auto generation_before_mutation =
+		fixture.trainer.external_storage_telemetry(false).training_generation;
+	static_cast<void>(fixture.coordinator.prune_negative_regrets());
+	EXPECT_TRUE(fixture.trainer.external_storage_telemetry(false).training_generation >
+		generation_before_mutation);
+}
+
+TEST_CASE(multiway_external_read_epoch_reopens_pages_from_restored_checkpoint)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directories;
+	const auto storage_directory = directories.child("checkpoint_restore");
+	const auto external_config = workflow_config(storage_directory, false);
+	const auto checkpoint_path = directories.child("training.checkpoint");
+	MultiwayExternalCheckpointManifest checkpoint{};
+	ExternalRootBucketSnapshot expected{};
+	{
+		ParallelTrainingFixture fixture(1U, 256U, 2048U, true,
+			texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
+			false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U,
+			external_config);
+		fixture.trainer.run_batches(1U, 32U, 0x77U);
+		expected = read_external_root_bucket(fixture);
+		EXPECT_TRUE(expected.action_count > 0U);
+		checkpoint = fixture.trainer.save_external_checkpoint_atomic(
+			checkpoint_path, 0x77U, 0x88U);
+		fixture.trainer.run_batches(1U, 32U, 0x77U);
+	}
+	const auto restored = restore_multiway_external_checkpoint(
+		checkpoint_path, storage_directory, checkpoint.model_identity_hash,
+		checkpoint.workflow_identity_hash, checkpoint.storage_identity_hash,
+		checkpoint.schedule_hash, false);
+	EXPECT_EQ(restored.generation.generation, checkpoint.generation.generation);
+	ParallelTrainingFixture reopened(1U, 256U, 2048U, true,
+		texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
+		false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U,
+		external_config);
+	const auto actual = read_external_root_bucket(reopened);
+	EXPECT_EQ(actual.action_count, expected.action_count);
+	for (std::size_t action = 0U; action < expected.action_count; ++action)
+	{
+		EXPECT_EQ(actual.regrets[action], expected.regrets[action]);
+		EXPECT_EQ(actual.strategy_masses[action], expected.strategy_masses[action]);
+	}
+}
+
+TEST_CASE(multiway_external_read_epoch_releases_after_worker_page_error)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directories;
+	const auto storage_directory = directories.child("worker_error");
+	const auto external_config = workflow_config(storage_directory, false);
+	{
+		ParallelTrainingFixture seed(1U, 256U, 2048U, true,
+			texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
+			false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U,
+			external_config);
+		seed.trainer.run_batches(1U, 32U, 0x77U);
+	}
+
+	ParallelTrainingFixture fixture(1U, 256U, 2048U, true,
+		texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
+		false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U,
+		external_config);
+	std::uint64_t page_generation = 0U;
+	std::uint64_t page_id = 0U;
+	{
+		auto lease = fixture.coordinator.acquire_checkpoint_lease();
+		const auto* external = lease.external_storage();
+		EXPECT_TRUE(external != nullptr);
+		if (external == nullptr)
+			return;
+		MultiwayExternalRowBinding binding{};
+		const auto& compact = external->compact_storage();
+		if (!compact.lookup_row(fixture.request.root().root_infoset, binding))
+		{
+			EXPECT_TRUE(false);
+			return;
+		}
+		page_generation = compact.page_generation();
+		page_id = binding.first_page_id()
+			+ fixture.request.root().root_bucket / fixture.request.limits().compact_page_width;
+	}
+	EXPECT_TRUE(corrupt_external_page_record(storage_directory, page_generation, page_id));
+	EXPECT_THROW(fixture.runner.run(0U, 1U, 0x77U), std::invalid_argument);
+	// Corruption makes the next mutation fail during page decode. A leaked worker
+	// lease would reject it earlier with a logic_error while closing admission.
+	EXPECT_THROW(fixture.coordinator.prune_negative_regrets(), std::invalid_argument);
 }
 
 TEST_CASE(multiway_memory_worker_attribution_scales_from_one_to_four_workers)
@@ -595,6 +819,51 @@ TEST_CASE(multiway_dynamic_scheduler_exercises_skewed_chunk_assignment)
 	for (const auto value : result.worker_scheduler_claim_nanoseconds_by_worker)
 		scheduler_claim_total += value;
 	EXPECT_EQ(scheduler_claim_total, result.worker_scheduler_claim_nanoseconds);
+}
+
+TEST_CASE(multiway_parallel_runner_joins_deliberately_skewed_workers_at_the_barrier)
+{
+	ParallelTrainingFixture fixture(4U);
+	SkewedLeafGate gate;
+	fixture.evaluator = { skewed_completion_leaf, &gate };
+	std::atomic<bool> runner_finished{ false };
+	std::exception_ptr runner_error;
+	texas::MultiwayRootBatchResult result;
+	std::thread runner_thread([&] {
+		try
+		{
+			result = fixture.runner.run(0U, 4U, 0x77U);
+		}
+		catch (...)
+		{
+			runner_error = std::current_exception();
+		}
+		runner_finished.store(true, std::memory_order_release);
+	});
+	WorkerRunReleaseGuard release_guard{ gate.release_delayed_worker, runner_thread };
+	const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while ((!gate.delayed_worker_entered.load(std::memory_order_acquire) ||
+			!gate.other_worker_reached_leaf.load(std::memory_order_acquire)) &&
+		!runner_finished.load(std::memory_order_acquire) &&
+		std::chrono::steady_clock::now() < wait_deadline)
+		std::this_thread::yield();
+	while (fixture.runner.completed_worker_count() == 0U &&
+		!runner_finished.load(std::memory_order_acquire) &&
+		std::chrono::steady_clock::now() < wait_deadline)
+		std::this_thread::yield();
+	const auto delayed_worker_entered = gate.delayed_worker_entered.load(std::memory_order_acquire);
+	const auto other_worker_reached_leaf = gate.other_worker_reached_leaf.load(std::memory_order_acquire);
+	const auto runner_finished_while_held = runner_finished.load(std::memory_order_acquire);
+	const auto another_worker_completed_while_held = fixture.runner.completed_worker_count() != 0U;
+	gate.release_delayed_worker.store(true, std::memory_order_release);
+	runner_thread.join();
+	EXPECT_TRUE(delayed_worker_entered);
+	EXPECT_TRUE(other_worker_reached_leaf);
+	EXPECT_TRUE(another_worker_completed_while_held);
+	EXPECT_TRUE(!runner_finished_while_held);
+	EXPECT_TRUE(runner_error == nullptr);
+	EXPECT_TRUE(result.clean);
+	EXPECT_EQ(result.worker_trajectory_counts.size(), 4U);
 }
 
 TEST_CASE(multiway_parallel_runner_reports_affinity_fallback_and_resolved_processors)
