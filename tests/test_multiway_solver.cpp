@@ -1715,7 +1715,7 @@ TEST_CASE(multiway_solver_stream_capacities_fallback_and_exhaust_independently)
 	EXPECT_TRUE(!continuation.try_append({}));
 	EXPECT_TRUE(continuation.capacity_exhausted());
 	texas::MultiwayDiscoveryStream discovery(0U, 1U);
-	EXPECT_TRUE(!discovery.try_append_public_state({}));
+	EXPECT_TRUE(!discovery.try_append_public_state(texas::MultiwayPublicStateDescriptor{}));
 	EXPECT_TRUE(discovery.public_state_capacity_exhausted());
 	EXPECT_TRUE(!discovery.row_capacity_exhausted());
 	EXPECT_TRUE(discovery.try_append_row({}));

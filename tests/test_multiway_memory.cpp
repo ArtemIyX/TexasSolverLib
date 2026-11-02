@@ -549,14 +549,18 @@ TEST_CASE(multiway_memory_preflight_checks_flat_discovery_history_capacity_overf
 	auto explicit_limits = limits();
 	texas::MultiwayMemoryInputs inputs;
 	inputs.discovery_history_entries_per_worker = std::numeric_limits<std::uint64_t>::max();
-	EXPECT_THROW(texas::preflight_multiway_memory(
-				 explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U }, inputs),
-		std::length_error);
+	const auto history_overflow = texas::preflight_multiway_memory(
+		explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U }, inputs);
+	EXPECT_EQ(history_overflow.status, texas::MultiwayMemoryStatus::Rejected);
+	EXPECT_EQ(history_overflow.highest_admitted_stage, texas::MultiwayMemoryAdmissionStage::SparseRows);
+	EXPECT_EQ(history_overflow.estimate.total_bytes, std::numeric_limits<std::uint64_t>::max());
 	inputs.discovery_history_entries_per_worker = 0U;
 	inputs.discovery_menu_entries_per_worker = std::numeric_limits<std::uint64_t>::max();
-	EXPECT_THROW(texas::preflight_multiway_memory(
-				 explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U }, inputs),
-		std::length_error);
+	const auto menu_overflow = texas::preflight_multiway_memory(
+		explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U }, inputs);
+	EXPECT_EQ(menu_overflow.status, texas::MultiwayMemoryStatus::Rejected);
+	EXPECT_EQ(menu_overflow.highest_admitted_stage, texas::MultiwayMemoryAdmissionStage::SparseRows);
+	EXPECT_EQ(menu_overflow.estimate.total_bytes, std::numeric_limits<std::uint64_t>::max());
 }
 
 TEST_CASE(multiway_memory_preflight_uses_packed_catalog_and_separates_output_cache)

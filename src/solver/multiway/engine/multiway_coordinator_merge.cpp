@@ -232,10 +232,36 @@ namespace texas::solver::multiway
 		MultiwayInfosetId external_row_infoset{};
 		bool have_external_row = false;
 		MultiwayExternalCompactStorage::PinnedBucket external_pinned;
+		struct ExternalBucketPinRelease
+		{
+			MultiwayExternalCompactStorage* storage = nullptr;
+			MultiwayExternalCompactStorage::PinnedBucket* bucket = nullptr;
+
+			void release()
+			{
+				if (storage == nullptr || bucket == nullptr || bucket->owner == nullptr)
+					return;
+				storage->unpin_bucket(*bucket);
+			}
+
+			~ExternalBucketPinRelease() noexcept
+			{
+				try
+				{
+					release();
+				}
+				catch (...)
+				{
+				}
+			}
+		};
+		ExternalBucketPinRelease external_pinned_release{
+			external_storage_ == nullptr ? nullptr : &external_storage_->compact_storage(),
+			&external_pinned };
 		const auto pin_external_bucket = [&](const MultiwayExternalRowBinding& row, std::uint32_t bucket) {
 			if (external_pinned.owner != nullptr)
 			{
-				external_storage_->compact_storage().unpin_bucket(external_pinned);
+				external_pinned_release.release();
 				external_storage_->compact_storage().flush_page_batch_if_full();
 			}
 			auto pinned = external_storage_->compact_storage().pin_bucket(row, bucket, true);
@@ -243,6 +269,7 @@ namespace texas::solver::multiway
 			external_pinned.page = pinned.page;
 			external_pinned.local_bucket = pinned.local_bucket;
 			external_pinned.writable = pinned.writable;
+			external_pinned.cache_pinned = pinned.cache_pinned;
 			pinned.owner = nullptr;
 			pinned.page = {};
 		};
@@ -375,8 +402,7 @@ namespace texas::solver::multiway
 			++merged_count;
 		}
 		flush_cell();
-		if (external_pinned.owner != nullptr)
-			external_storage_->compact_storage().unpin_bucket(external_pinned);
+		external_pinned_release.release();
 
 		return stream_fingerprint;
 	}

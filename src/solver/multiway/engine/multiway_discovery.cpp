@@ -86,16 +86,17 @@ namespace texas::solver::multiway
 			return true;
 		}
 
-		template <typename T, std::size_t Capacity>
+		template <typename SourceT, typename DestinationT, std::size_t Capacity>
 		void copy_bounded_values(
-			const std::vector<T>& source,
-			std::array<T, Capacity>& destination,
+			const std::vector<SourceT>& source,
+			std::array<DestinationT, Capacity>& destination,
 			std::uint8_t& destination_count)
 		{
 			if (source.size() > Capacity)
 				throw std::length_error("multiway discovery betting field exceeds fixed capacity");
 			destination_count = static_cast<std::uint8_t>(source.size());
-			std::copy(source.begin(), source.end(), destination.begin());
+			for (std::size_t index = 0U; index < source.size(); ++index)
+				destination[index] = static_cast<DestinationT>(source[index]);
 		}
 
 		template <typename T>

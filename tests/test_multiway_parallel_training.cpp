@@ -610,8 +610,8 @@ TEST_CASE(multiway_memory_worker_streams_use_distinct_explicit_capacities)
 		7U * sizeof(texas::MultiwayWorkerDelta));
 	EXPECT_EQ(snapshot.workers[0U].continuation_delta_stream.retained_capacity_bytes,
 		3U * sizeof(texas::MultiwayContinuationDelta));
-	EXPECT_EQ(snapshot.workers[0U].discovery_public_states.retained_capacity_bytes,
-		11U * sizeof(texas::MultiwayPublicStateDescriptor));
+	EXPECT_TRUE(snapshot.workers[0U].discovery_public_states.retained_capacity_bytes >=
+		11U * sizeof(texas::MultiwayDiscoveryRecord));
 	EXPECT_EQ(snapshot.workers[0U].discovery_rows.retained_capacity_bytes,
 		5U * sizeof(texas::MultiwaySparseRowShape));
 

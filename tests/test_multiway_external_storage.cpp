@@ -2335,7 +2335,10 @@ TEST_CASE(multiway_external_row_directory_caches_full_states_and_falls_back_when
 	admission.push_back({ { { 600U }, 2 }, 7U, 1U });
 	for (std::uint64_t state_id = 1000U; state_id < 1040U; ++state_id)
 		admission.push_back({ { { state_id }, 0 }, 1U, 1U });
-	MultiwayExternalRowIndex rows(config(directory.path()), 16U, directory_budget);
+	auto row_config = config(directory.path());
+	row_config.compaction_fan_in = 8U;
+	row_config.compaction_scratch_bytes = 65536U;
+	MultiwayExternalRowIndex rows(row_config, 16U, directory_budget);
 	std::uint64_t next_page_id = 1U;
 	rows.append_batch(1U, 0x811U,
 		std::vector<MultiwaySparseRowShape>(admission.begin(), admission.begin() + 8), next_page_id);
@@ -2445,6 +2448,12 @@ TEST_CASE(multiway_external_row_index_validated_append_matches_durable_fallbacks
 	const auto second_seat = std::vector<MultiwaySparseRowShape>{
 		{ { { 42U }, 1 }, 33U, 1U },
 	};
+	const auto row_config = [&directory](const std::filesystem::path& path) {
+		auto result = config(path);
+		result.compaction_fan_in = 4U;
+		result.compaction_scratch_bytes = 65536U;
+		return result;
+	};
 	const auto capture = [](const MultiwayExternalRowIndex& index) {
 		OrderedRowCapture rows;
 		if (!index.visit_ordered_rows(capture_ordered_row, &rows))
@@ -2466,8 +2475,8 @@ TEST_CASE(multiway_external_row_index_validated_append_matches_durable_fallbacks
 	};
 
 	{
-		MultiwayExternalRowIndex legacy(config(directory.path() / "valid_legacy"), 16U);
-		MultiwayExternalRowIndex reused(config(directory.path() / "valid_reused"), 16U);
+		MultiwayExternalRowIndex legacy(row_config(directory.path() / "valid_legacy"), 16U);
+		MultiwayExternalRowIndex reused(row_config(directory.path() / "valid_reused"), 16U);
 		std::uint64_t legacy_next = 1U;
 		std::uint64_t reused_next = 1U;
 		initialize(legacy, legacy_next);
@@ -2485,8 +2494,8 @@ TEST_CASE(multiway_external_row_index_validated_append_matches_durable_fallbacks
 	}
 
 	{
-		MultiwayExternalRowIndex legacy(config(directory.path() / "stale_legacy"), 16U);
-		MultiwayExternalRowIndex stale(config(directory.path() / "stale_reused"), 16U);
+		MultiwayExternalRowIndex legacy(row_config(directory.path() / "stale_legacy"), 16U);
+		MultiwayExternalRowIndex stale(row_config(directory.path() / "stale_reused"), 16U);
 		std::uint64_t legacy_next = 1U;
 		std::uint64_t stale_next = 1U;
 		initialize(legacy, legacy_next);
@@ -2507,9 +2516,9 @@ TEST_CASE(multiway_external_row_index_validated_append_matches_durable_fallbacks
 	}
 
 	{
-		MultiwayExternalRowIndex legacy(config(directory.path() / "foreign_legacy"), 16U);
-		MultiwayExternalRowIndex target(config(directory.path() / "foreign_target"), 16U);
-		MultiwayExternalRowIndex foreign(config(directory.path() / "foreign_source"), 16U);
+		MultiwayExternalRowIndex legacy(row_config(directory.path() / "foreign_legacy"), 16U);
+		MultiwayExternalRowIndex target(row_config(directory.path() / "foreign_target"), 16U);
+		MultiwayExternalRowIndex foreign(row_config(directory.path() / "foreign_source"), 16U);
 		std::uint64_t legacy_next = 1U;
 		std::uint64_t target_next = 1U;
 		std::uint64_t foreign_next = 1U;
@@ -2527,9 +2536,9 @@ TEST_CASE(multiway_external_row_index_validated_append_matches_durable_fallbacks
 	}
 
 	{
-		MultiwayExternalRowIndex legacy(config(directory.path() / "staged_legacy"), 16U,
+		MultiwayExternalRowIndex legacy(row_config(directory.path() / "staged_legacy"), 16U,
 			0U, 4096U, true);
-		MultiwayExternalRowIndex staged(config(directory.path() / "staged_target"), 16U,
+		MultiwayExternalRowIndex staged(row_config(directory.path() / "staged_target"), 16U,
 			0U, 4096U, true);
 		std::uint64_t legacy_next = 1U;
 		std::uint64_t staged_next = 1U;
@@ -2552,8 +2561,11 @@ TEST_CASE(multiway_external_row_directory_stages_publishes_and_reconstructs)
 	TestDirectory directory;
 	constexpr std::uint64_t directory_budget = 4096U;
 	MultiwayExternalRowMetadata metadata{};
+	auto row_config = config(directory.path());
+	row_config.compaction_fan_in = 8U;
+	row_config.compaction_scratch_bytes = 65536U;
 	{
-		MultiwayExternalRowIndex rows(config(directory.path()), 16U, directory_budget,
+		MultiwayExternalRowIndex rows(row_config, 16U, directory_budget,
 			directory_budget, true);
 		std::uint64_t next_page_id = 1U;
 		rows.append_batch(1U, 0x821U, { { { { 700U }, 0 }, 5U, 2U } }, next_page_id);
@@ -2584,7 +2596,7 @@ TEST_CASE(multiway_external_row_directory_stages_publishes_and_reconstructs)
 			EXPECT_TRUE(rows.lookup({ state_id }, 0, metadata));
 	}
 
-	MultiwayExternalRowIndex reopened(config(directory.path()), 16U, directory_budget);
+	MultiwayExternalRowIndex reopened(row_config, 16U, directory_budget);
 	EXPECT_TRUE(reopened.lookup({ 700U }, 0, metadata));
 	EXPECT_TRUE(reopened.lookup({ 700U }, 5, metadata));
 	EXPECT_TRUE(!reopened.lookup({ 700U }, 4, metadata));
@@ -3582,7 +3594,7 @@ TEST_CASE(multiway_external_read_epoch_reuses_verified_bucket_view_and_blocks_mu
 	std::array<double, 3U> expected_after_abort{};
 	reference.regret_matched_strategy_into(shape.infoset, 0U,
 		expected_after_abort.data(), expected_after_abort.size());
-	external.regret_matched_strategy_into(shape.infoset, 0U,
+	external.regret_matched_strategy_into(binding, 0U,
 		after_abort.data(), after_abort.size());
 	for (std::size_t action = 0U; action < after_abort.size(); ++action)
 		EXPECT_EQ(after_abort[action], expected_after_abort[action]);

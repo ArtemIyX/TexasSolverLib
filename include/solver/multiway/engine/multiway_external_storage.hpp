@@ -450,9 +450,9 @@ namespace texas::solver::multiway
 			MultiwayExternalRecordLookupProfile* profile = nullptr) const;
 		// During a multi-store transaction, retain old input runs until the
 		// aggregate manifest commits. Call compact(false) afterward to reclaim them.
-		void compact(bool retain_input_runs = false) { store_.compact(retain_input_runs); }
-		void compact_batch_runs(std::uint64_t base_generation) { store_.compact_batch_runs(base_generation); }
-		void reclaim_orphans() { store_.reclaim_orphans(); }
+		void compact(bool retain_input_runs = false);
+		void compact_batch_runs(std::uint64_t base_generation);
+		void reclaim_orphans();
 		[[nodiscard]] std::uint64_t generation() const;
 		[[nodiscard]] std::uint64_t record_count() const;
 		[[nodiscard]] std::uint64_t last_batch_number() const;
