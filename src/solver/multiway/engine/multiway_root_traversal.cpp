@@ -1,4 +1,5 @@
 #include "solver/multiway/engine/multiway_traversal.hpp"
+#include "solver/multiway/engine/multiway_external_storage.hpp"
 #include "core/fingerprint.hpp"
 #include "games/multiway_fixed.hpp"
 #include "solver/multiway/blueprint/multiway_blueprint_policy_provider.hpp"
@@ -313,6 +314,8 @@ namespace texas::solver::multiway
 		std::uint32_t blueprint_bucket = 0U;
 		MultiwayInfosetId infoset{};
 		bool row_was_admitted = false;
+		bool external_row_binding = false;
+		MultiwayExternalRowBinding row_binding{};
 		std::array<Probability, MULTIWAY_MAX_TRAVERSAL_ACTIONS> strategy{};
 		std::array<std::optional<games::multiway::MultiwayFixedState>, MULTIWAY_MAX_TRAVERSAL_ACTIONS> successors;
 		std::array<Value, MULTIWAY_MAX_TRAVERSAL_ACTIONS> action_values{};
@@ -494,9 +497,27 @@ namespace texas::solver::multiway
 				: bucket_count,
 			static_cast<std::uint8_t>(action_count),
 		};
-		const bool row_was_admitted = context.discovery_stream != nullptr
-			? coordinator_->has_infoset_row_epoch(infoset)
-			: coordinator_->has_infoset_row(infoset);
+		bool row_was_admitted = false;
+		if (context.discovery_stream != nullptr)
+		{
+			row_was_admitted = coordinator_->resolve_infoset_row_epoch(
+				infoset, decision.row_binding, decision.external_row_binding);
+		}
+		else
+		{
+			row_was_admitted = coordinator_->has_infoset_row(infoset);
+		}
+		if (row_was_admitted && decision.external_row_binding)
+		{
+			if (decision.row_binding.public_state() != infoset.public_state ||
+				decision.row_binding.seat() != infoset.seat ||
+				decision.row_binding.action_count() != row_shape.action_count)
+			{
+				throw std::invalid_argument("multiway external decision row binding has an incompatible shape");
+			}
+			if (bucket >= decision.row_binding.bucket_count())
+				throw std::out_of_range("multiway external decision bucket is outside its row");
+		}
 		if (!row_was_admitted && context.discovery_stream != nullptr)
 		{
 			if (!context.discovery_stream->try_append_row(row_shape))
@@ -554,7 +575,10 @@ namespace texas::solver::multiway
 			}
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::RegretMatching);
-			if (context.discovery_stream != nullptr)
+			if (decision.external_row_binding)
+				coordinator_->regret_matched_strategy_into_epoch(
+					decision.row_binding, bucket, strategy.data(), action_count);
+			else if (context.discovery_stream != nullptr)
 				coordinator_->regret_matched_strategy_into_epoch(
 					infoset, bucket, strategy.data(), action_count);
 			else
@@ -594,7 +618,17 @@ namespace texas::solver::multiway
 		{
 			const auto explore = pruning_.exploration_probability;
 			std::array<bool, MULTIWAY_MAX_TRAVERSAL_ACTIONS> below_regret_by_action{};
-			if (context.discovery_stream != nullptr)
+			if (decision.external_row_binding)
+			{
+				if (decision.row_was_admitted)
+					coordinator_->actions_below_regret_epoch(
+						decision.row_binding, bucket, pruning_.regret_threshold,
+						below_regret_by_action.data(), action_count);
+				else
+					std::fill(below_regret_by_action.begin(),
+						below_regret_by_action.begin() + static_cast<std::ptrdiff_t>(action_count), false);
+			}
+			else if (context.discovery_stream != nullptr)
 				coordinator_->actions_below_regret_epoch(
 					infoset, bucket, pruning_.regret_threshold,
 					below_regret_by_action.data(), action_count);

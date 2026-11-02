@@ -1,10 +1,30 @@
 #include "multiway_external_storage_detail.hpp"
 
+#include <atomic>
+#include <limits>
+
 namespace texas::solver::multiway
 {
+	namespace
+	{
+		std::uint64_t allocate_row_index_identity()
+		{
+			static std::atomic<std::uint64_t> next_identity{ 1U };
+			auto identity = next_identity.load(std::memory_order_relaxed);
+			while (identity != 0U && identity != std::numeric_limits<std::uint64_t>::max())
+			{
+				if (next_identity.compare_exchange_weak(identity, identity + 1U,
+						std::memory_order_relaxed, std::memory_order_relaxed))
+					return identity;
+			}
+			throw std::overflow_error("external row-index identity space is exhausted");
+		}
+	}
+
 	MultiwayExternalRowIndex::MultiwayExternalRowIndex(
 		MultiwayExternalStorageConfig config, std::uint32_t page_width)
-		: store_(std::move(config), 8U + 6U * 24U), page_width_(page_width)
+		: instance_identity_(allocate_row_index_identity()),
+		  store_(std::move(config), 8U + 6U * 24U), page_width_(page_width)
 	{
 		if (page_width_ == 0U)
 			throw std::invalid_argument("external row index requires a positive page width");
@@ -309,6 +329,7 @@ namespace texas::solver::multiway
 				found_row = true;
 				MultiwayExternalRowBinding binding;
 				binding.owner_ = current.owner;
+				binding.owner_identity_ = current.owner->instance_identity();
 				binding.state_id_ = state_id;
 				binding.seat_ = seat;
 				binding.row_ = row;
@@ -330,6 +351,7 @@ namespace texas::solver::multiway
 			return false;
 		MultiwayExternalRowBinding binding;
 		binding.owner_ = this;
+		binding.owner_identity_ = instance_identity_;
 		binding.state_id_ = state.value;
 		binding.seat_ = seat;
 		binding.row_ = metadata;
@@ -340,7 +362,7 @@ namespace texas::solver::multiway
 		std::uint32_t bucket, MultiwayExternalRowPage& output) const
 	{
 		const auto& row = binding.row_;
-		if (binding.owner_ != this || binding.state_id_ == 0U || binding.seat_ < 0 || binding.seat_ >= 6 || row.bucket_count == 0U || row.action_count == 0U || row.first_page_id == 0U || row.page_count == 0U || bucket >= row.bucket_count)
+		if (binding.owner_ != this || binding.owner_identity_ != instance_identity_ || binding.state_id_ == 0U || binding.seat_ < 0 || binding.seat_ >= 6 || row.bucket_count == 0U || row.action_count == 0U || row.first_page_id == 0U || row.page_count == 0U || bucket >= row.bucket_count)
 			return false;
 		const auto page_index = bucket / page_width_;
 		if (page_index >= row.page_count || page_index > std::numeric_limits<std::uint64_t>::max() - row.first_page_id)

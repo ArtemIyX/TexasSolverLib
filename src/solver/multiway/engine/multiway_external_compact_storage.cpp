@@ -62,6 +62,7 @@ namespace texas::solver::multiway
 		}
 		output.state_id_ = infoset.public_state.value;
 		output.owner_ = &rows_;
+		output.owner_identity_ = rows_.instance_identity();
 		output.seat_ = infoset.seat;
 		output.row_ = row;
 		return true;

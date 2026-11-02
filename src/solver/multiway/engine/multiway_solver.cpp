@@ -881,6 +881,18 @@ namespace texas::solver::multiway
 		return compact_storage_ != nullptr ? compact_storage_->has_row(infoset) : storage_.has_row(infoset);
 	}
 
+	bool MultiwaySolverCoordinator::resolve_infoset_row_epoch(
+		MultiwayInfosetId infoset,
+		MultiwayExternalRowBinding& row,
+		bool& external_row) const
+	{
+		external_row = external_storage_ != nullptr;
+		row = {};
+		if (external_row)
+			return external_storage_->compact_storage().lookup_row(infoset, row);
+		return compact_storage_ != nullptr ? compact_storage_->has_row(infoset) : storage_.has_row(infoset);
+	}
+
 	void MultiwaySolverCoordinator::regret_matched_strategy_into(
 		MultiwayInfosetId infoset,
 		std::uint32_t bucket,
@@ -1155,6 +1167,18 @@ namespace texas::solver::multiway
 		storage_.regret_matched_strategy_into(infoset, bucket, output, output_size);
 	}
 
+	void MultiwaySolverCoordinator::regret_matched_strategy_into_epoch(
+		const MultiwayExternalRowBinding& row,
+		std::uint32_t bucket,
+		Probability* output,
+		std::size_t output_size) const
+	{
+		if (external_storage_ == nullptr)
+			throw std::logic_error("external row binding used with non-external storage");
+		external_storage_->compact_storage().regret_matched_strategy_into(
+			row, bucket, output, output_size);
+	}
+
 	bool MultiwaySolverCoordinator::action_below_regret_epoch(
 		MultiwayInfosetId infoset,
 		std::uint32_t bucket,
@@ -1209,6 +1233,28 @@ namespace texas::solver::multiway
 		bool* output, std::size_t output_size) const
 	{
 		actions_below_regret_locked(infoset, bucket, threshold, output, output_size);
+	}
+
+	void MultiwaySolverCoordinator::actions_below_regret_epoch(
+		const MultiwayExternalRowBinding& row,
+		std::uint32_t bucket,
+		double threshold,
+		bool* output,
+		std::size_t output_size) const
+	{
+		if (external_storage_ == nullptr)
+			throw std::logic_error("external row binding used with non-external storage");
+		if (output == nullptr || output_size == 0U || output_size > MULTIWAY_MAX_ABSTRACTED_ACTIONS)
+			throw std::invalid_argument("multiway regret threshold output is invalid");
+		if (output_size != row.action_count())
+			throw std::invalid_argument("multiway external regret threshold output size mismatch");
+
+		auto& compact = external_storage_->compact_storage();
+		auto pinned = compact.pin_bucket(row, bucket, false);
+		for (std::size_t action = 0U; action < output_size; ++action)
+			output[action] = compact.action_below_regret(
+				pinned, static_cast<std::uint8_t>(action), threshold);
+		compact.unpin_bucket(pinned);
 	}
 
 	void MultiwaySolverCoordinator::actions_below_regret(

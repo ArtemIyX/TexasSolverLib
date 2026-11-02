@@ -643,7 +643,7 @@ namespace texas::solver::multiway
 	};
 #pragma pack(pop)
 
-	/** Stable non-owning row handle bound to its owning external row index. */
+	/** Non-owning row handle valid only for the exact row-index instance that created it. */
 	class MultiwayExternalRowBinding
 	{
 	public:
@@ -660,6 +660,7 @@ namespace texas::solver::multiway
 		friend class MultiwayExternalRowIndex;
 		friend class MultiwayExternalCompactStorage;
 		const MultiwayExternalRowIndex* owner_ = nullptr;
+		std::uint64_t owner_identity_ = 0U;
 		std::uint64_t state_id_ = 0U;
 		std::int32_t seat_ = -1;
 		MultiwayExternalRowMetadata row_{};
@@ -694,6 +695,7 @@ namespace texas::solver::multiway
 		void compact_batch_runs(std::uint64_t base_generation) { store_.compact_batch_runs(base_generation); }
 		void reclaim_orphans() { store_.reclaim_orphans(); }
 		[[nodiscard]] std::uint32_t page_width() const noexcept { return page_width_; }
+		[[nodiscard]] std::uint64_t instance_identity() const noexcept { return instance_identity_; }
 		[[nodiscard]] std::uint64_t next_page_id() const noexcept { return next_page_id_; }
 		[[nodiscard]] std::uint64_t generation() const { return store_.generation(); }
 		[[nodiscard]] std::uint64_t content_hash() const { return store_.content_hash(); }
@@ -703,6 +705,7 @@ namespace texas::solver::multiway
 		}
 
 	private:
+		const std::uint64_t instance_identity_;
 		MultiwayExternalRecordStore store_;
 		std::uint32_t page_width_ = 0U;
 		std::uint64_t next_page_id_ = 1U;

@@ -27,6 +27,7 @@ namespace texas::solver::multiway
 
 	class MultiwayCompactStorage;
 	class MultiwayExternalTrainingStorage;
+	class MultiwayExternalRowBinding;
 	struct MultiwayMemoryComponent;
 	struct MultiwayPublicCatalogMemorySnapshot;
 	struct MultiwaySparseStorageMemorySnapshot;
@@ -1058,6 +1059,11 @@ namespace texas::solver::multiway
 		// Reference-backend checks are lock-free during a sealed epoch. External
 		// row checks resolve one bounded index record per decision node.
 		[[nodiscard]] bool has_infoset_row_epoch(MultiwayInfosetId infoset) const;
+		// Resolves external metadata once; external_row is false for in-memory stores.
+		[[nodiscard]] bool resolve_infoset_row_epoch(
+			MultiwayInfosetId infoset,
+			MultiwayExternalRowBinding& row,
+			bool& external_row) const;
 		[[nodiscard]] bool has_public_state_epoch(MultiwayPublicStateId id) const;
 		void regret_matched_strategy_into(
 			MultiwayInfosetId infoset,
@@ -1095,12 +1101,20 @@ namespace texas::solver::multiway
 			std::uint32_t bucket,
 			Probability* output,
 			std::size_t output_size) const;
+		void regret_matched_strategy_into_epoch(
+			const MultiwayExternalRowBinding& row,
+			std::uint32_t bucket,
+			Probability* output,
+			std::size_t output_size) const;
 		[[nodiscard]] bool action_below_regret_epoch(
 			MultiwayInfosetId infoset, std::uint32_t bucket, std::uint8_t action,
 			double threshold) const;
 		void actions_below_regret_epoch(
 			MultiwayInfosetId infoset, std::uint32_t bucket, double threshold,
 			bool* output, std::size_t output_size) const;
+		void actions_below_regret_epoch(
+			const MultiwayExternalRowBinding& row, std::uint32_t bucket,
+			double threshold, bool* output, std::size_t output_size) const;
 		void actions_below_regret(
 			MultiwayInfosetId infoset, std::uint32_t bucket, double threshold,
 			bool* output, std::size_t output_size) const;

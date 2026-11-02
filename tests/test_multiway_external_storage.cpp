@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -2691,6 +2692,29 @@ TEST_CASE(multiway_external_compact_storage_matches_reference_batch_arithmetic)
 		foreign_binding_rejected = true;
 	}
 	EXPECT_TRUE(foreign_binding_rejected);
+}
+
+TEST_CASE(multiway_external_row_binding_rejects_reconstructed_owner_at_same_address)
+{
+	using namespace texas::solver::multiway;
+	using Storage = MultiwayExternalCompactStorage;
+	TestDirectory directory;
+	auto row_config = config(directory.path() / "rows");
+	auto page_config = config(directory.path() / "pages");
+	const MultiwaySparseRowShape shape{ { { 42U }, 3 }, 17U, 3U };
+	using StorageBuffer = std::aligned_storage_t<sizeof(Storage), alignof(Storage)>;
+	StorageBuffer buffer;
+	auto* first = new (&buffer) Storage(row_config, page_config, 16U, 16000U);
+	first->admit_rows(1U, 0xabcU, { shape });
+	MultiwayExternalRowBinding stale_binding{};
+	EXPECT_TRUE(first->lookup_row(shape.infoset, stale_binding));
+	first->~Storage();
+
+	auto* reconstructed = new (&buffer) Storage(row_config, page_config, 16U, 16000U);
+	std::array<double, 3U> strategy{};
+	EXPECT_THROW(reconstructed->regret_matched_strategy_into(
+		stale_binding, 0U, strategy.data(), strategy.size()), std::out_of_range);
+	reconstructed->~Storage();
 }
 
 TEST_CASE(multiway_external_pinned_page_average_matches_bucket_order)

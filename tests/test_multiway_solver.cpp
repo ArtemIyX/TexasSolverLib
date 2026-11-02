@@ -734,6 +734,84 @@ TEST_CASE(multiway_solver_external_coordinator_admits_merges_and_rolls_back)
 	EXPECT_EQ(strategy[2], 0.0);
 }
 
+TEST_CASE(multiway_solver_external_decision_binding_matches_strategy_and_pruning)
+{
+	using texas::MultiwayCFRConfig;
+	using texas::MultiwayExternalRowBinding;
+	using texas::MultiwaySolverCoordinator;
+	using texas::MultiwaySolveRequest;
+	using texas::MultiwaySolverLimits;
+	using texas::MultiwayWorkerDeltaStream;
+	ExternalCoordinatorDirectory directory;
+	auto limits = valid_limits();
+	limits.worker_count = 1U;
+	limits.storage_backend = MultiwaySolverLimits::StorageBackend::ExternalCompactInt32;
+	limits.external_storage.directory = directory.path();
+	limits.external_storage.public_catalog_cache_bytes = 65536U;
+	limits.external_storage.row_page_cache_bytes = 65536U;
+	limits.external_storage.maximum_wal_bytes = 65536U;
+	limits.external_storage.segment_target_bytes = 65536U;
+	limits.external_storage.compaction_fan_in = 2U;
+	limits.external_storage.compaction_scratch_bytes = 65536U;
+	limits.external_storage.disk_reserve_bytes = 1024U * 1024U;
+	limits.external_storage.synchronous_durability = false;
+	MultiwayCFRConfig cfr;
+	cfr.player_count = 2U;
+	MultiwaySolverCoordinator coordinator(MultiwaySolveRequest(valid_root(), cfr, limits));
+
+	MultiwayExternalRowBinding binding;
+	bool external_row = false;
+	EXPECT_TRUE(!coordinator.resolve_infoset_row_epoch(root_infoset(), binding, external_row));
+	EXPECT_TRUE(external_row);
+
+	coordinator.admit_infoset_row(root_row());
+	MultiwayWorkerDeltaStream updates(0U, 3U);
+	EXPECT_TRUE(updates.try_append(delta(0U, 2.0, 1.0, 0U)));
+	EXPECT_TRUE(updates.try_append(delta(1U, -1.0, 1.0, 1U)));
+	EXPECT_TRUE(updates.try_append(delta(2U, 0.0, 1.0, 2U)));
+	updates.sort_fixed_order();
+	coordinator.merge_worker_streams({ updates });
+
+	EXPECT_TRUE(coordinator.resolve_infoset_row_epoch(root_infoset(), binding, external_row));
+	EXPECT_TRUE(external_row);
+	EXPECT_EQ(binding.public_state(), root_infoset().public_state);
+	EXPECT_EQ(binding.seat(), root_infoset().seat);
+	EXPECT_EQ(binding.bucket_count(), 1U);
+	EXPECT_EQ(binding.action_count(), 3U);
+	EXPECT_TRUE(!coordinator.resolve_infoset_row_epoch(
+		{ root_infoset().public_state, 1 }, binding, external_row));
+	EXPECT_TRUE(external_row);
+	EXPECT_TRUE(coordinator.resolve_infoset_row_epoch(root_infoset(), binding, external_row));
+	EXPECT_THROW(coordinator.regret_matched_strategy_into_epoch(
+		binding, 1U, nullptr, 0U), std::out_of_range);
+	std::array<bool, 2U> wrong_action_shape{};
+	EXPECT_THROW(coordinator.actions_below_regret_epoch(
+		binding, 0U, 0.0, wrong_action_shape.data(), wrong_action_shape.size()), std::invalid_argument);
+
+	std::array<double, 3U> bound_strategy{}, resolved_strategy{};
+	coordinator.regret_matched_strategy_into_epoch(
+		binding, 0U, bound_strategy.data(), bound_strategy.size());
+	coordinator.regret_matched_strategy_into_epoch(
+		root_infoset(), 0U, resolved_strategy.data(), resolved_strategy.size());
+	EXPECT_EQ(bound_strategy, resolved_strategy);
+	EXPECT_EQ(bound_strategy, (std::array<double, 3U>{ 1.0, 0.0, 0.0 }));
+
+	std::array<bool, 3U> bound_pruning{}, resolved_pruning{};
+	coordinator.actions_below_regret_epoch(
+		binding, 0U, 0.0, bound_pruning.data(), bound_pruning.size());
+	coordinator.actions_below_regret_epoch(
+		root_infoset(), 0U, 0.0, resolved_pruning.data(), resolved_pruning.size());
+	EXPECT_EQ(bound_pruning, resolved_pruning);
+	EXPECT_EQ(bound_pruning, (std::array<bool, 3U>{ false, true, false }));
+
+	auto reference_limits = valid_limits();
+	reference_limits.storage_backend = MultiwaySolverLimits::StorageBackend::CompactInt32;
+	MultiwaySolverCoordinator reference(MultiwaySolveRequest(valid_root(), cfr, reference_limits));
+	reference.admit_infoset_row(root_row());
+	EXPECT_TRUE(reference.resolve_infoset_row_epoch(root_infoset(), binding, external_row));
+	EXPECT_TRUE(!external_row);
+}
+
 TEST_CASE(multiway_solver_external_coordinator_reopens_committed_rows_and_states)
 {
 	using texas::MultiwayCFRConfig;
