@@ -43,6 +43,8 @@ namespace texas::solver::multiway
 			if (rows[index - 1U].infoset == rows[index].infoset)
 				throw std::invalid_argument("multiway prepared rows must be unique");
 		}
+		if (rows.size() > request_.limits().max_sparse_rows)
+			throw std::length_error("multiway prepared row candidates exceed configured capacity");
 	}
 
 	std::size_t MultiwaySolverCoordinator::preflight_prepared_states(
@@ -211,6 +213,7 @@ namespace texas::solver::multiway
 		const auto row_preflight_started = std::chrono::steady_clock::now();
 		const auto compact = compact_storage_ != nullptr;
 		const auto external = external_storage_ != nullptr;
+		admission_external_new_rows_.clear();
 		const auto current_row_count = external
 			? static_cast<std::size_t>(external_storage_->current_manifest().row_count)
 			: (compact ? compact_storage_->row_count() : storage_.row_count());
@@ -230,9 +233,9 @@ namespace texas::solver::multiway
 				++row_index;
 			}
 		}
-		std::vector<MultiwayExternalRowMetadata> external_existing_rows;
 		if (external)
-			external_storage_->compact_storage().lookup_rows_for_coordinator(rows, external_existing_rows);
+			external_storage_->compact_storage().lookup_rows_for_coordinator(
+				rows, admission_external_existing_rows_, admission_external_row_lookup_scratch_);
 		std::size_t new_row_count = 0U;
 		std::size_t new_value_count = 0U;
 		for (std::size_t row_index = 0U; row_index < rows.size(); ++row_index)
@@ -295,7 +298,7 @@ namespace texas::solver::multiway
 				throw std::invalid_argument("multiway root bucket must fit its admitted sparse row");
 			const auto* existing = compact ? compact_storage_->metadata(shape.infoset) : storage_.metadata(shape.infoset);
 			const auto external_existing = external
-				? external_existing_rows[row_index]
+				? admission_external_existing_rows_[row_index]
 				: MultiwayExternalRowMetadata{};
 			const bool external_row_exists = external && external_existing.action_count != 0U;
 			if (existing != nullptr || external_row_exists)
@@ -331,6 +334,14 @@ namespace texas::solver::multiway
 			: (compact ? compact_storage_->configured_cell_capacity() : storage_.value_capacity_limit());
 		if (current_value_count > value_capacity || new_value_count > value_capacity - current_value_count)
 			throw std::length_error("multiway prepared row admission exceeds configured value capacity");
+		if (external)
+		{
+			if (admission_external_new_rows_.capacity() < new_row_count)
+				admission_external_new_rows_.reserve(new_row_count);
+			for (std::size_t row_index = 0U; row_index < rows.size(); ++row_index)
+				if (admission_new_rows_[row_index] != 0U)
+					admission_external_new_rows_.push_back(rows[row_index]);
+		}
 		if (admission_diagnostics_ != nullptr)
 			admission_diagnostics_->row_preflight_nanoseconds += static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -398,13 +409,9 @@ namespace texas::solver::multiway
 				{
 					if (new_state_count != 0U)
 						external_storage_->append_discovered_catalog(fingerprint, public_states, new_states);
-					std::vector<MultiwaySparseRowShape> admitted_rows;
-					admitted_rows.reserve(new_row_count);
-					for (std::size_t row_index = 0U; row_index < rows.size(); ++row_index)
-						if (new_rows[row_index] != 0U)
-							admitted_rows.push_back(rows[row_index]);
-					if (!admitted_rows.empty())
-						external_storage_->admit_rows(fingerprint, admitted_rows);
+					if (!admission_external_new_rows_.empty())
+						external_storage_->admit_rows(fingerprint, admission_external_new_rows_,
+							admission_external_row_lookup_scratch_);
 					external_storage_->compact_components();
 					external_storage_->begin_page_batch();
 					const auto next_row_count = static_cast<std::uint64_t>(current_row_count) + new_row_count;

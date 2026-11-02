@@ -671,6 +671,15 @@ namespace texas::solver::multiway
 		admission_state_next_node_kinds_.reserve(std::min<std::size_t>(256U, request.limits().max_public_states));
 		admission_state_menu_handles_.reserve(std::min<std::size_t>(256U, request.limits().max_public_states));
 		if (external_storage_ != nullptr)
+		{
+			const auto initial_row_scratch = std::min<std::size_t>(256U, request.limits().max_sparse_rows);
+			admission_external_row_lookup_scratch_.queries_.reserve(initial_row_scratch);
+			admission_external_row_lookup_scratch_.sorted_state_ids_.reserve(initial_row_scratch);
+			admission_external_row_lookup_scratch_.states_.reserve(initial_row_scratch);
+			admission_external_existing_rows_.reserve(initial_row_scratch);
+			admission_external_new_rows_.reserve(initial_row_scratch);
+		}
+		if (external_storage_ != nullptr)
 			external_storage_->initialize_root(request_.root().public_state);
 		else
 			admit_public_state(request_.root().public_state);
@@ -690,6 +699,22 @@ namespace texas::solver::multiway
 		result.admission_scratch.add_buffer(admission_new_rows_.size(), admission_new_rows_.capacity(), sizeof(std::uint8_t));
 		result.admission_scratch.add_buffer(admission_new_row_streets_.size(), admission_new_row_streets_.capacity(), sizeof(std::uint8_t));
 		result.admission_scratch.add_buffer(admission_row_state_indexes_.size(), admission_row_state_indexes_.capacity(), sizeof(std::size_t));
+		result.admission_scratch.add_buffer(
+			admission_external_row_lookup_scratch_.queries_.size(),
+			admission_external_row_lookup_scratch_.queries_.capacity(),
+			sizeof(MultiwayExternalRowLookupQuery));
+		result.admission_scratch.add_buffer(
+			admission_external_row_lookup_scratch_.sorted_state_ids_.size(),
+			admission_external_row_lookup_scratch_.sorted_state_ids_.capacity(),
+			sizeof(std::uint64_t));
+		result.admission_scratch.add_buffer(
+			admission_external_row_lookup_scratch_.states_.size(),
+			admission_external_row_lookup_scratch_.states_.capacity(),
+			sizeof(MultiwayExternalRowLookupState));
+		result.admission_scratch.add_buffer(admission_external_existing_rows_.size(),
+			admission_external_existing_rows_.capacity(), sizeof(MultiwayExternalRowMetadata));
+		result.admission_scratch.add_buffer(admission_external_new_rows_.size(),
+			admission_external_new_rows_.capacity(), sizeof(MultiwaySparseRowShape));
 		result.admission_scratch.add_buffer(admission_state_menu_keys_.size(), admission_state_menu_keys_.capacity(), sizeof(std::uint64_t));
 		result.admission_scratch.add_buffer(admission_state_action_counts_.size(), admission_state_action_counts_.capacity(), sizeof(std::uint8_t));
 		result.admission_scratch.add_buffer(admission_state_streets_.size(), admission_state_streets_.capacity(), sizeof(std::uint8_t));

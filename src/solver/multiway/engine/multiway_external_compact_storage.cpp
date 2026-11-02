@@ -23,6 +23,15 @@ namespace texas::solver::multiway
 		rows_.append_batch(batch_number, merge_fingerprint, rows, next_page_id_);
 	}
 
+	void MultiwayExternalCompactStorage::admit_rows(std::uint64_t batch_number,
+		std::uint64_t merge_fingerprint, const std::vector<MultiwaySparseRowShape>& rows,
+		const MultiwayExternalRowLookupScratch& validated_lookup)
+	{
+		auto mutation_guard = pages_.begin_mutation_guard();
+		rows_.append_batch(batch_number, merge_fingerprint, rows, next_page_id_,
+			validated_lookup);
+	}
+
 	void MultiwayExternalCompactStorage::begin_batch(std::uint64_t batch_number,
 		std::uint64_t merge_fingerprint)
 	{

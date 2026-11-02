@@ -150,6 +150,16 @@ namespace texas::solver::multiway
 		compact_->admit_rows(batch_number_, component_fingerprint, rows);
 	}
 
+	void MultiwayExternalTrainingStorage::admit_rows(std::uint64_t component_fingerprint,
+		const std::vector<MultiwaySparseRowShape>& rows,
+		const MultiwayExternalRowLookupScratch& validated_lookup)
+	{
+		if (batch_number_ == 0U || component_fingerprint == 0U)
+			throw std::invalid_argument("external training row batch is invalid");
+		compact_->admit_rows(batch_number_, component_fingerprint, rows,
+			validated_lookup);
+	}
+
 	void MultiwayExternalTrainingStorage::begin_page_batch()
 	{
 		if (batch_number_ == 0U || page_batch_open_)

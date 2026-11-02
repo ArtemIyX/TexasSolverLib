@@ -1239,6 +1239,9 @@ namespace texas::solver::multiway
 		std::vector<std::uint8_t> admission_new_rows_;
 		std::vector<std::uint8_t> admission_new_row_streets_;
 		std::vector<std::size_t> admission_row_state_indexes_;
+		MultiwayExternalRowLookupScratch admission_external_row_lookup_scratch_;
+		std::vector<MultiwayExternalRowMetadata> admission_external_existing_rows_;
+		std::vector<MultiwaySparseRowShape> admission_external_new_rows_;
 		std::vector<std::uint64_t> admission_state_menu_keys_;
 		std::vector<std::uint8_t> admission_state_action_counts_;
 		std::vector<std::uint8_t> admission_state_streets_;

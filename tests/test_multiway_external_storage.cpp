@@ -1,7 +1,9 @@
 #include "solver/multiway/engine/multiway_external_storage.hpp"
 #include "solver/multiway/engine/multiway_compact_storage.hpp"
+#include "solver/multiway/engine/multiway_memory.hpp"
 #include "solver/multiway/engine/multiway_solver.hpp"
 #include "solver/multiway/abstraction/multiway_action_abstraction.hpp"
+#include "solver/multiway/abstraction/multiway_public_builder.hpp"
 #include "core/fingerprint.hpp"
 #include "test_harness.hpp"
 
@@ -50,6 +52,43 @@ namespace
 	private:
 		std::filesystem::path path_;
 	};
+
+	constexpr std::uint8_t card(std::uint8_t rank, std::uint8_t suit)
+	{
+		return texas::card_to_int(rank, suit);
+	}
+
+	texas::MultiwayRootSnapshot external_test_root()
+	{
+		texas::MultiwayGameConfig game;
+		game.starting_stacks = { 1000, 1000 };
+		game.initial_contributions = { 0, 0 };
+		game.initial_street_contributions = { 0, 0 };
+		game.first_player = 0;
+		const auto betting = texas::MultiwayState::initial(game).snapshot();
+		const std::vector<texas::MultiwayActionDescriptor> actions = {
+			{ texas::MultiwayAction::Check, 0, 0, 9001 },
+			{ texas::MultiwayAction::Bet, 1, 100, 9001 },
+			{ texas::MultiwayAction::AllIn, 2, 1000, 9001 },
+		};
+		texas::MultiwayRootSnapshot root;
+		root.public_state = texas::MultiwayPublicBuilder::make_root(
+			betting, { card(2, 0), card(7, 1), card(9, 2) }, actions);
+		root.root_infoset = { root.public_state.id, 0 };
+		root.seat_order = { 0, 1 };
+		root.odd_chip_first_seat = 0;
+		root.private_ranges.board = { card(2, 0), card(7, 1), card(9, 2) };
+		texas::MultiwayWeightedHole first;
+		first.hole = { card(14, 0), card(13, 0) };
+		first.weight = 1.0;
+		texas::MultiwayWeightedHole second;
+		second.hole = { card(12, 0), card(11, 0) };
+		second.weight = 1.0;
+		root.private_ranges.ranges = { { first }, { second } };
+		root.action_abstraction_version = 7U;
+		root.leaf_model_version = 11U;
+		return root;
+	}
 
 	texas::solver::multiway::MultiwayExternalStorageConfig config(const std::filesystem::path& path)
 	{
@@ -2339,7 +2378,40 @@ TEST_CASE(multiway_external_row_directory_caches_full_states_and_falls_back_when
 	};
 	std::vector<MultiwayExternalRowMetadata> bulk_metadata;
 	rows.lookup_rows(queries, bulk_metadata);
+	std::vector<MultiwayExternalRowMetadata> coordinator_compat_metadata;
+	rows.lookup_rows_for_coordinator(queries, coordinator_compat_metadata);
+	MultiwayExternalRowLookupScratch lookup_scratch;
+	std::vector<MultiwayExternalRowMetadata> coordinator_metadata;
+	rows.lookup_rows_for_coordinator(queries, coordinator_metadata, lookup_scratch);
+	const auto query_capacity = lookup_scratch.queries().capacity();
+	const auto state_id_capacity = lookup_scratch.sorted_state_ids().capacity();
+	const auto full_state_capacity = lookup_scratch.states().capacity();
+	EXPECT_TRUE(lookup_scratch.lookup_complete());
+	EXPECT_TRUE(!lookup_scratch.includes_staged());
+	EXPECT_EQ(lookup_scratch.index_identity(), rows.instance_identity());
+	EXPECT_EQ(lookup_scratch.row_generation(), rows.generation());
+	EXPECT_EQ(lookup_scratch.states().size(), std::size_t{ 5U });
+	const auto full_state = std::lower_bound(lookup_scratch.states().begin(),
+		lookup_scratch.states().end(), 500U,
+		[](const auto& state, std::uint64_t state_id) { return state.state_id < state_id; });
+	EXPECT_TRUE(full_state != lookup_scratch.states().end());
+	EXPECT_EQ(full_state->seat_mask, 0x3fU);
+	EXPECT_TRUE(full_state->record_present);
+	EXPECT_EQ(full_state->seats[5U].bucket_count, 6U);
+	const auto absent_state = std::lower_bound(lookup_scratch.states().begin(),
+		lookup_scratch.states().end(), 999999U,
+		[](const auto& state, std::uint64_t state_id) { return state.state_id < state_id; });
+	EXPECT_TRUE(absent_state != lookup_scratch.states().end());
+	EXPECT_TRUE(!absent_state->record_present);
+	rows.lookup_rows_for_coordinator({}, coordinator_metadata, lookup_scratch);
+	EXPECT_TRUE(coordinator_metadata.empty());
+	rows.lookup_rows_for_coordinator(queries, coordinator_metadata, lookup_scratch);
+	EXPECT_EQ(lookup_scratch.queries().capacity(), query_capacity);
+	EXPECT_EQ(lookup_scratch.sorted_state_ids().capacity(), state_id_capacity);
+	EXPECT_EQ(lookup_scratch.states().capacity(), full_state_capacity);
 	EXPECT_EQ(bulk_metadata.size(), queries.size());
+	EXPECT_EQ(coordinator_metadata.size(), bulk_metadata.size());
+	EXPECT_EQ(coordinator_compat_metadata.size(), bulk_metadata.size());
 	for (std::size_t index = 0U; index < queries.size(); ++index)
 	{
 		MultiwayExternalRowMetadata scalar_metadata{};
@@ -2349,6 +2421,128 @@ TEST_CASE(multiway_external_row_directory_caches_full_states_and_falls_back_when
 		EXPECT_EQ(scalar_metadata.action_count, bulk_metadata[index].action_count);
 		EXPECT_EQ(scalar_metadata.first_page_id, bulk_metadata[index].first_page_id);
 		EXPECT_EQ(scalar_metadata.page_count, bulk_metadata[index].page_count);
+		EXPECT_EQ(coordinator_metadata[index].bucket_count, bulk_metadata[index].bucket_count);
+		EXPECT_EQ(coordinator_metadata[index].action_count, bulk_metadata[index].action_count);
+		EXPECT_EQ(coordinator_metadata[index].first_page_id, bulk_metadata[index].first_page_id);
+		EXPECT_EQ(coordinator_metadata[index].page_count, bulk_metadata[index].page_count);
+		EXPECT_EQ(coordinator_compat_metadata[index].bucket_count, bulk_metadata[index].bucket_count);
+		EXPECT_EQ(coordinator_compat_metadata[index].action_count, bulk_metadata[index].action_count);
+		EXPECT_EQ(coordinator_compat_metadata[index].first_page_id, bulk_metadata[index].first_page_id);
+		EXPECT_EQ(coordinator_compat_metadata[index].page_count, bulk_metadata[index].page_count);
+	}
+}
+
+TEST_CASE(multiway_external_row_index_validated_append_matches_durable_fallbacks)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	const auto initialize = [](MultiwayExternalRowIndex& index, std::uint64_t& next_page_id) {
+		index.append_batch(1U, 0x901U, {
+			{ { { 42U }, 0 }, 17U, 2U },
+			{ { { 42U }, 2 }, 3U, 1U },
+		}, next_page_id);
+	};
+	const auto second_seat = std::vector<MultiwaySparseRowShape>{
+		{ { { 42U }, 1 }, 33U, 1U },
+	};
+	const auto capture = [](const MultiwayExternalRowIndex& index) {
+		OrderedRowCapture rows;
+		if (!index.visit_ordered_rows(capture_ordered_row, &rows))
+			throw std::runtime_error("external row visitor stopped unexpectedly");
+		return rows;
+	};
+	const auto equal_rows = [](const OrderedRowCapture& left, const OrderedRowCapture& right) {
+		if (left.state_ids != right.state_ids || left.seats != right.seats || left.rows.size() != right.rows.size())
+			return false;
+		for (std::size_t index = 0U; index < left.rows.size(); ++index)
+		{
+			const auto& a = left.rows[index];
+			const auto& b = right.rows[index];
+			if (a.action_count != b.action_count || a.bucket_count != b.bucket_count ||
+				a.first_page_id != b.first_page_id || a.page_count != b.page_count)
+				return false;
+		}
+		return true;
+	};
+
+	{
+		MultiwayExternalRowIndex legacy(config(directory.path() / "valid_legacy"), 16U);
+		MultiwayExternalRowIndex reused(config(directory.path() / "valid_reused"), 16U);
+		std::uint64_t legacy_next = 1U;
+		std::uint64_t reused_next = 1U;
+		initialize(legacy, legacy_next);
+		initialize(reused, reused_next);
+		MultiwayExternalRowLookupScratch scratch;
+		std::vector<MultiwayExternalRowMetadata> metadata;
+		reused.lookup_rows_for_coordinator(second_seat, metadata, scratch);
+		EXPECT_EQ(scratch.states().size(), std::size_t{ 1U });
+		EXPECT_EQ(scratch.states()[0].seat_mask, 0x05U);
+		legacy.append_batch(2U, 0x902U, second_seat, legacy_next);
+		reused.append_batch(2U, 0x902U, second_seat, reused_next, scratch);
+		EXPECT_EQ(reused_next, legacy_next);
+		EXPECT_EQ(reused.next_page_id(), legacy.next_page_id());
+		EXPECT_TRUE(equal_rows(capture(reused), capture(legacy)));
+	}
+
+	{
+		MultiwayExternalRowIndex legacy(config(directory.path() / "stale_legacy"), 16U);
+		MultiwayExternalRowIndex stale(config(directory.path() / "stale_reused"), 16U);
+		std::uint64_t legacy_next = 1U;
+		std::uint64_t stale_next = 1U;
+		initialize(legacy, legacy_next);
+		initialize(stale, stale_next);
+		MultiwayExternalRowLookupScratch scratch;
+		std::vector<MultiwayExternalRowMetadata> metadata;
+		stale.lookup_rows_for_coordinator(second_seat, metadata, scratch);
+		const std::vector<MultiwaySparseRowShape> unrelated = {
+			{ { { 80U }, 0 }, 1U, 1U },
+		};
+		legacy.append_batch(2U, 0x903U, unrelated, legacy_next);
+		stale.append_batch(2U, 0x903U, unrelated, stale_next);
+		EXPECT_TRUE(scratch.row_generation() != stale.generation());
+		legacy.append_batch(3U, 0x904U, second_seat, legacy_next);
+		stale.append_batch(3U, 0x904U, second_seat, stale_next, scratch);
+		EXPECT_EQ(stale_next, legacy_next);
+		EXPECT_TRUE(equal_rows(capture(stale), capture(legacy)));
+	}
+
+	{
+		MultiwayExternalRowIndex legacy(config(directory.path() / "foreign_legacy"), 16U);
+		MultiwayExternalRowIndex target(config(directory.path() / "foreign_target"), 16U);
+		MultiwayExternalRowIndex foreign(config(directory.path() / "foreign_source"), 16U);
+		std::uint64_t legacy_next = 1U;
+		std::uint64_t target_next = 1U;
+		std::uint64_t foreign_next = 1U;
+		initialize(legacy, legacy_next);
+		initialize(target, target_next);
+		initialize(foreign, foreign_next);
+		MultiwayExternalRowLookupScratch scratch;
+		std::vector<MultiwayExternalRowMetadata> metadata;
+		foreign.lookup_rows_for_coordinator(second_seat, metadata, scratch);
+		EXPECT_TRUE(scratch.index_identity() != target.instance_identity());
+		legacy.append_batch(2U, 0x905U, second_seat, legacy_next);
+		target.append_batch(2U, 0x905U, second_seat, target_next, scratch);
+		EXPECT_EQ(target_next, legacy_next);
+		EXPECT_TRUE(equal_rows(capture(target), capture(legacy)));
+	}
+
+	{
+		MultiwayExternalRowIndex legacy(config(directory.path() / "staged_legacy"), 16U,
+			0U, 4096U, true);
+		MultiwayExternalRowIndex staged(config(directory.path() / "staged_target"), 16U,
+			0U, 4096U, true);
+		std::uint64_t legacy_next = 1U;
+		std::uint64_t staged_next = 1U;
+		initialize(legacy, legacy_next);
+		initialize(staged, staged_next);
+		MultiwayExternalRowLookupScratch scratch;
+		std::vector<MultiwayExternalRowMetadata> metadata;
+		staged.lookup_rows_for_coordinator(second_seat, metadata, scratch);
+		EXPECT_TRUE(scratch.includes_staged());
+		legacy.append_batch(2U, 0x906U, second_seat, legacy_next);
+		staged.append_batch(2U, 0x906U, second_seat, staged_next, scratch);
+		EXPECT_EQ(staged_next, legacy_next);
+		EXPECT_TRUE(equal_rows(capture(staged), capture(legacy)));
 	}
 }
 
@@ -3547,5 +3741,78 @@ TEST_CASE(multiway_external_record_store_replays_a_committed_wal_after_segment_f
 		std::vector<std::uint8_t> payload;
 		EXPECT_TRUE(recovered.lookup(32U, payload));
 		EXPECT_EQ(payload[0], 32U);
+	}
+}
+
+TEST_CASE(multiway_external_coordinator_reuses_admission_scratch_after_rejection)
+{
+	using namespace texas;
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto limits = MultiwaySolverLimits{};
+	limits.worker_count = 2U;
+	limits.trajectories_per_batch = 8U;
+	limits.max_public_states = 6U;
+	limits.max_sparse_rows = 3U;
+	limits.max_sparse_values = 12U;
+	limits.max_worker_delta_entries = 4U;
+	limits.storage_backend = MultiwaySolverLimits::StorageBackend::ExternalCompactInt32;
+	limits.external_storage.directory = directory.path();
+	limits.external_storage.public_catalog_cache_bytes = 65536U;
+	limits.external_storage.row_page_cache_bytes = 65536U;
+	limits.external_storage.maximum_wal_bytes = 65536U;
+	limits.external_storage.segment_target_bytes = 65536U;
+	limits.external_storage.compaction_fan_in = 2U;
+	limits.external_storage.compaction_scratch_bytes = 65536U;
+	limits.external_storage.disk_reserve_bytes = 1024U * 1024U;
+	limits.external_storage.synchronous_durability = false;
+	MultiwayCFRConfig cfr;
+	cfr.player_count = 2;
+	MultiwaySolverCoordinator coordinator(MultiwaySolveRequest(external_test_root(), cfr, limits));
+	const auto scratch_bytes_before_oversize =
+		coordinator.memory_snapshot().admission_scratch.retained_capacity_bytes;
+	const std::vector<MultiwaySparseRowShape> oversized_candidates = {
+		{ { { 100U }, 0 }, 1U, 1U },
+		{ { { 200U }, 0 }, 1U, 1U },
+		{ { { 300U }, 0 }, 1U, 1U },
+		{ { { 400U }, 0 }, 1U, 1U },
+	};
+	EXPECT_THROW(coordinator.admit_prepared_batch({}, {}, oversized_candidates), std::length_error);
+	EXPECT_EQ(coordinator.memory_snapshot().admission_scratch.retained_capacity_bytes,
+		scratch_bytes_before_oversize);
+	const MultiwayInfosetId infoset{ coordinator.root().public_state.id, 0 };
+	MultiwayExternalGenerationManifest before{};
+	{
+		auto lease = coordinator.acquire_checkpoint_lease();
+		before = lease.external_storage()->current_manifest();
+	}
+	EXPECT_THROW(coordinator.admit_infoset_row({ infoset, 1U, 2U }), std::invalid_argument);
+	{
+		auto lease = coordinator.acquire_checkpoint_lease();
+		const auto& after_rejection = lease.external_storage()->current_manifest();
+		EXPECT_EQ(after_rejection.generation, before.generation);
+		EXPECT_EQ(after_rejection.committed_batch_number, before.committed_batch_number);
+		EXPECT_EQ(after_rejection.row_generation, before.row_generation);
+		EXPECT_EQ(after_rejection.row_count, before.row_count);
+		EXPECT_EQ(after_rejection.logical_value_count, before.logical_value_count);
+	}
+	const auto action_count = static_cast<std::uint8_t>(coordinator.root().public_state.legal_actions.size());
+	coordinator.admit_infoset_row({ infoset, 1U, action_count });
+	EXPECT_TRUE(coordinator.has_infoset_row(infoset));
+	MultiwayExternalGenerationManifest after_insert{};
+	{
+		auto lease = coordinator.acquire_checkpoint_lease();
+		const auto& after_retry = lease.external_storage()->current_manifest();
+		EXPECT_EQ(after_retry.row_count, before.row_count + 1U);
+		EXPECT_EQ(after_retry.logical_value_count, before.logical_value_count + action_count);
+		after_insert = after_retry;
+	}
+	coordinator.admit_infoset_row({ infoset, 1U, action_count });
+	{
+		auto lease = coordinator.acquire_checkpoint_lease();
+		const auto& after_existing = lease.external_storage()->current_manifest();
+		EXPECT_EQ(after_existing.generation, after_insert.generation);
+		EXPECT_EQ(after_existing.row_count, after_insert.row_count);
+		EXPECT_EQ(after_existing.logical_value_count, after_insert.logical_value_count);
 	}
 }

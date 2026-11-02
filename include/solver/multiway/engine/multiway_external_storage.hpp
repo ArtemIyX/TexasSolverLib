@@ -633,6 +633,47 @@ namespace texas::solver::multiway
 	};
 #pragma pack(pop)
 
+	/** Coordinator-owned scratch for reusing sorted external row queries. */
+#pragma pack(push, 8)
+	struct MultiwayExternalRowLookupQuery
+	{
+		std::uint64_t state_id = 0U;
+		std::size_t row_index = 0U;
+		std::int32_t seat = -1;
+	};
+	struct MultiwayExternalRowLookupState
+	{
+		std::uint64_t state_id = 0U;
+		std::uint8_t seat_mask = 0U;
+		bool record_present = false;
+		std::array<MultiwayExternalRowMetadata, 6U> seats{};
+	};
+	class MultiwayExternalRowLookupScratch
+	{
+	public:
+		[[nodiscard]] const std::vector<MultiwayExternalRowLookupQuery>& queries() const noexcept { return queries_; }
+		[[nodiscard]] const std::vector<std::uint64_t>& sorted_state_ids() const noexcept { return sorted_state_ids_; }
+		[[nodiscard]] const std::vector<MultiwayExternalRowLookupState>& states() const noexcept { return states_; }
+		[[nodiscard]] std::uint64_t row_generation() const noexcept { return row_generation_; }
+		[[nodiscard]] std::uint64_t index_identity() const noexcept { return index_identity_; }
+		[[nodiscard]] bool lookup_complete() const noexcept { return lookup_complete_; }
+		[[nodiscard]] bool includes_staged() const noexcept { return includes_staged_; }
+		[[nodiscard]] bool directory_was_invalid() const noexcept { return directory_was_invalid_; }
+
+	private:
+		friend class MultiwayExternalRowIndex;
+		friend class MultiwaySolverCoordinator;
+		std::vector<MultiwayExternalRowLookupQuery> queries_;
+		std::vector<std::uint64_t> sorted_state_ids_;
+		std::vector<MultiwayExternalRowLookupState> states_;
+		std::uint64_t row_generation_ = 0U;
+		std::uint64_t index_identity_ = 0U;
+		bool lookup_complete_ = false;
+		bool includes_staged_ = false;
+		bool directory_was_invalid_ = false;
+	};
+#pragma pack(pop)
+
 	/** Page id and local dimensions for one bucket range. */
 #pragma pack(push, 8)
 	struct MultiwayExternalRowPage
@@ -693,6 +734,9 @@ namespace texas::solver::multiway
 			std::uint64_t resident_budget_bytes, std::uint64_t staged_budget_bytes) noexcept;
 		void append_batch(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
 			const std::vector<MultiwaySparseRowShape>& rows, std::uint64_t& next_page_id);
+		void append_batch(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
+			const std::vector<MultiwaySparseRowShape>& rows, std::uint64_t& next_page_id,
+			const MultiwayExternalRowLookupScratch& validated_lookup);
 		[[nodiscard]] bool lookup(MultiwayPublicStateId state, std::int32_t seat,
 			MultiwayExternalRowMetadata& output) const;
 		[[nodiscard]] bool lookup_for_coordinator(MultiwayPublicStateId state, std::int32_t seat,
@@ -701,6 +745,9 @@ namespace texas::solver::multiway
 			std::vector<MultiwayExternalRowMetadata>& output) const;
 		void lookup_rows_for_coordinator(const std::vector<MultiwaySparseRowShape>& rows,
 			std::vector<MultiwayExternalRowMetadata>& output) const;
+		void lookup_rows_for_coordinator(const std::vector<MultiwaySparseRowShape>& rows,
+			std::vector<MultiwayExternalRowMetadata>& output,
+			MultiwayExternalRowLookupScratch& scratch) const;
 		[[nodiscard]] bool visit_ordered_rows(OrderedRowVisitor visitor,
 			void* context) const;
 		[[nodiscard]] bool locate_bucket(MultiwayPublicStateId state, std::int32_t seat,
@@ -747,7 +794,11 @@ namespace texas::solver::multiway
 		[[nodiscard]] std::uint8_t lookup_cached(std::uint64_t state_id, std::int32_t seat,
 			MultiwayExternalRowMetadata& output, bool include_staged) const noexcept;
 		void lookup_rows_impl(const std::vector<MultiwaySparseRowShape>& rows,
-			std::vector<MultiwayExternalRowMetadata>& output, bool include_staged) const;
+			std::vector<MultiwayExternalRowMetadata>& output, bool include_staged,
+			MultiwayExternalRowLookupScratch& scratch) const;
+		void append_batch_impl(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
+			const std::vector<MultiwaySparseRowShape>& rows, std::uint64_t& next_page_id,
+			const MultiwayExternalRowLookupScratch* validated_lookup);
 		[[nodiscard]] bool lookup_durable(std::uint64_t state_id, std::int32_t seat,
 			MultiwayExternalRowMetadata& output) const;
 		const std::uint64_t instance_identity_;
@@ -976,6 +1027,9 @@ namespace texas::solver::multiway
 			bool defer_directory_publication = false);
 		void admit_rows(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
 			const std::vector<MultiwaySparseRowShape>& rows);
+		void admit_rows(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
+			const std::vector<MultiwaySparseRowShape>& rows,
+			const MultiwayExternalRowLookupScratch& validated_lookup);
 		[[nodiscard]] MultiwayExternalCompactPages::ReadEpoch begin_read_epoch() const
 		{
 			return pages_.begin_read_epoch();
@@ -995,6 +1049,12 @@ namespace texas::solver::multiway
 			std::vector<MultiwayExternalRowMetadata>& output) const;
 		void lookup_rows_for_coordinator(const std::vector<MultiwaySparseRowShape>& rows,
 			std::vector<MultiwayExternalRowMetadata>& output) const;
+		void lookup_rows_for_coordinator(const std::vector<MultiwaySparseRowShape>& rows,
+			std::vector<MultiwayExternalRowMetadata>& output,
+			MultiwayExternalRowLookupScratch& scratch) const
+		{
+			rows_.lookup_rows_for_coordinator(rows, output, scratch);
+		}
 		[[nodiscard]] bool visit_ordered_rows(
 			MultiwayExternalRowIndex::OrderedRowVisitor visitor, void* context) const;
 		[[nodiscard]] PinnedBucket pin_bucket(const MultiwayExternalRowBinding& row,
@@ -1090,6 +1150,9 @@ namespace texas::solver::multiway
 			const std::vector<std::uint8_t>& new_state_flags);
 		void admit_rows(std::uint64_t component_fingerprint,
 			const std::vector<MultiwaySparseRowShape>& rows);
+		void admit_rows(std::uint64_t component_fingerprint,
+			const std::vector<MultiwaySparseRowShape>& rows,
+			const MultiwayExternalRowLookupScratch& validated_lookup);
 		void begin_page_batch();
 		void compact_components();
 		/** Commits component runs through one aggregate generation manifest. */

@@ -5,6 +5,7 @@
 #include "solver/multiway/engine/multiway_compact_storage.hpp"
 #include "solver/multiway/engine/multiway_traversal.hpp"
 #include "solver/multiway/engine/multiway_solver.hpp"
+#include "solver/multiway/engine/multiway_external_storage.hpp"
 #include "solver/multiway/blueprint/multiway_export.hpp"
 
 #if defined(_WIN32)
@@ -1339,6 +1340,26 @@ namespace texas::solver::multiway
 		result.estimate.public_catalog_reallocation_peak_bytes = catalog.reallocation_peak_bytes;
 		result.estimate.sparse_row_bytes = checked_multiply(
 			limits.max_sparse_rows, static_cast<std::uint64_t>(sizeof(MultiwaySparseRowMetadata)));
+		if (limits.storage_backend == MultiwaySolverLimits::StorageBackend::ExternalCompactInt32)
+		{
+			const auto per_row_scratch_bytes = checked_add(
+				checked_add(sizeof(MultiwayExternalRowLookupQuery), sizeof(std::uint64_t)),
+				checked_add(
+					checked_add(sizeof(MultiwayExternalRowMetadata), sizeof(MultiwaySparseRowShape)),
+					sizeof(MultiwayExternalRowLookupState)));
+			// Reserve headroom for standard-library vector growth while keeping
+			// coordinator scratch admission bounded by the configured row limit.
+			result.estimate.coordinator_admission_scratch_bytes = checked_multiply(
+				checked_multiply(limits.max_sparse_rows, per_row_scratch_bytes), 2U);
+			const auto largest_scratch_element = std::max({
+				static_cast<std::uint64_t>(sizeof(MultiwayExternalRowLookupQuery)),
+				static_cast<std::uint64_t>(sizeof(std::uint64_t)),
+				static_cast<std::uint64_t>(sizeof(MultiwayExternalRowMetadata)),
+				static_cast<std::uint64_t>(sizeof(MultiwaySparseRowShape)),
+				static_cast<std::uint64_t>(sizeof(MultiwayExternalRowLookupState)) });
+			result.estimate.coordinator_admission_reallocation_peak_bytes = checked_multiply(
+				checked_multiply(limits.max_sparse_rows, largest_scratch_element), 2U);
+		}
 		if (limits.storage_backend == MultiwaySolverLimits::StorageBackend::CompactInt32)
 			result.estimate.compact_page_bytes = checked_multiply(
 				limits.max_sparse_values, MultiwayCompactStorage::page_metadata_size());
@@ -1412,6 +1433,10 @@ namespace texas::solver::multiway
 		result.estimate.continuation_cache_bytes = inputs.continuation_cache_bytes;
 		result.estimate.ledger.public_catalog_bytes = result.estimate.public_state_bytes;
 		result.estimate.ledger.row_metadata_bytes = result.estimate.sparse_row_bytes;
+		result.estimate.ledger.coordinator_admission_scratch_bytes =
+			result.estimate.coordinator_admission_scratch_bytes;
+		result.estimate.ledger.coordinator_admission_reallocation_peak_bytes =
+			result.estimate.coordinator_admission_reallocation_peak_bytes;
 		result.estimate.ledger.page_metadata_bytes = result.estimate.compact_page_bytes;
 		result.estimate.ledger.regret_page_bytes = result.estimate.sparse_value_bytes;
 		result.estimate.ledger.worker_stream_bytes = result.estimate.worker_delta_bytes;
@@ -1424,7 +1449,9 @@ namespace texas::solver::multiway
 				checked_add(result.estimate.range_row_bytes, result.estimate.future_bucket_cache_bytes),
 				checked_add(result.estimate.off_tree_menu_bytes, result.estimate.export_bytes)));
 		const auto row_stage = checked_add(result.estimate.sparse_row_bytes,
-			checked_add(result.estimate.compact_page_bytes, result.estimate.sparse_value_bytes));
+			checked_add(
+				checked_add(result.estimate.compact_page_bytes, result.estimate.sparse_value_bytes),
+				result.estimate.coordinator_admission_scratch_bytes));
 		const auto delta_stage = checked_add(
 			checked_add(checked_add(result.estimate.worker_delta_bytes, result.estimate.discovery_stream_bytes), result.estimate.merge_scratch_bytes),
 			checked_add(result.estimate.continuation_scratch_bytes,
@@ -1435,6 +1462,9 @@ namespace texas::solver::multiway
 				  checked_multiply(result.estimate.sparse_row_bytes, 2U),
 				  checked_add(checked_multiply(result.estimate.compact_page_bytes, 2U),
 					  result.estimate.sparse_value_bytes));
+		result.estimate.compact_reallocation_peak_bytes = checked_add(
+			result.estimate.compact_reallocation_peak_bytes,
+			result.estimate.coordinator_admission_reallocation_peak_bytes);
 		result.estimate.file_cache_allowance_bytes = inputs.file_cache_allowance_bytes;
 		result.estimate.disk_output_bytes = inputs.disk_output_bytes;
 		result.estimate.external_storage_cache_bytes = inputs.external_storage_cache_bytes;

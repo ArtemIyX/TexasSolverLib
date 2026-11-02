@@ -244,6 +244,23 @@ namespace texas::solver::multiway
 		std::uint64_t merge_fingerprint, const std::vector<MultiwaySparseRowShape>& rows,
 		std::uint64_t& next_page_id)
 	{
+		append_batch_impl(batch_number, merge_fingerprint, rows, next_page_id, nullptr);
+	}
+
+	void MultiwayExternalRowIndex::append_batch(std::uint64_t batch_number,
+		std::uint64_t merge_fingerprint, const std::vector<MultiwaySparseRowShape>& rows,
+		std::uint64_t& next_page_id,
+		const MultiwayExternalRowLookupScratch& validated_lookup)
+	{
+		append_batch_impl(batch_number, merge_fingerprint, rows, next_page_id,
+			&validated_lookup);
+	}
+
+	void MultiwayExternalRowIndex::append_batch_impl(std::uint64_t batch_number,
+		std::uint64_t merge_fingerprint, const std::vector<MultiwaySparseRowShape>& rows,
+		std::uint64_t& next_page_id,
+		const MultiwayExternalRowLookupScratch* validated_lookup)
+	{
 		if (rows.empty())
 			return;
 		constexpr std::uint64_t row_payload_bytes = 8U + 6U * 24U;
@@ -296,6 +313,76 @@ namespace texas::solver::multiway
 			std::size_t next_record = 0U;
 		};
 #pragma pack(pop)
+		bool reused_validated_records = validated_lookup != nullptr &&
+			validated_lookup->lookup_complete_ && !validated_lookup->includes_staged_ &&
+			!validated_lookup->directory_was_invalid_ &&
+			validated_lookup->index_identity_ == instance_identity_ &&
+			validated_lookup->row_generation_ == store_.generation();
+		if (reused_validated_records)
+		{
+			for (const auto& record : records)
+			{
+				const auto found = std::lower_bound(validated_lookup->states_.begin(),
+					validated_lookup->states_.end(), record.key,
+					[](const MultiwayExternalRowLookupState& state, std::uint64_t key) {
+						return state.state_id < key;
+					});
+				if (found == validated_lookup->states_.end() || found->state_id != record.key)
+				{
+					reused_validated_records = false;
+					break;
+				}
+			}
+		}
+		if (reused_validated_records)
+		{
+			cursor = 0U;
+			for (std::size_t record_index = 0U; record_index < records.size(); ++record_index)
+			{
+				const auto state_id = records[record_index].key;
+				const auto found = std::lower_bound(validated_lookup->states_.begin(),
+					validated_lookup->states_.end(), state_id,
+					[](const MultiwayExternalRowLookupState& state, std::uint64_t key) {
+						return state.state_id < key;
+					});
+				auto& payload = records[record_index].payload;
+				if (found->record_present)
+				{
+					for (std::size_t seat = 0U; seat < found->seats.size(); ++seat)
+					{
+						if ((found->seat_mask & static_cast<std::uint8_t>(1U << seat)) == 0U)
+							continue;
+						const auto& row = found->seats[seat];
+						const auto slot = 8U + seat * 24U;
+						payload[slot] = 1U;
+						payload[slot + 1U] = row.action_count;
+						for (unsigned shift = 0U; shift < 32U; shift += 8U)
+							payload[slot + 4U + shift / 8U] = static_cast<std::uint8_t>(row.bucket_count >> shift);
+						for (unsigned shift = 0U; shift < 64U; shift += 8U)
+							payload[slot + 8U + shift / 8U] = static_cast<std::uint8_t>(row.first_page_id >> shift);
+						for (unsigned shift = 0U; shift < 32U; shift += 8U)
+							payload[slot + 16U + shift / 8U] = static_cast<std::uint8_t>(row.page_count >> shift);
+					}
+				}
+				const auto first_in_state = cursor;
+				while (cursor < order.size() && rows[order[cursor]].infoset.public_state.value == state_id)
+				{
+					const auto seat = rows[order[cursor]].infoset.seat;
+					if (seat < 0 || seat >= 6 ||
+						(found->seat_mask & static_cast<std::uint8_t>(1U << seat)) != 0U)
+					{
+						reused_validated_records = false;
+						break;
+					}
+					++cursor;
+				}
+				if (!reused_validated_records)
+				{
+					cursor = first_in_state;
+					break;
+				}
+			}
+		}
 		ExistingRowContext existing_rows{ &records, 0U };
 		const auto copy_existing_row = [](void* raw_context, std::uint64_t state_id,
 										   const std::uint8_t* payload, std::size_t payload_size) -> bool {
@@ -314,8 +401,21 @@ namespace texas::solver::multiway
 			++current.next_record;
 			return true;
 		};
-		static_cast<void>(store_.visit_matching_records(sorted_state_ids,
-			copy_existing_row, &existing_rows));
+		if (!reused_validated_records)
+		{
+			for (std::size_t index = 0U; index < records.size(); ++index)
+			{
+				auto& payload = records[index].payload;
+				std::fill(payload.begin(), payload.end(), 0U);
+				for (unsigned shift = 0U; shift < 32U; shift += 8U)
+				{
+					payload[shift / 8U] = static_cast<std::uint8_t>(row_magic >> shift);
+					payload[4U + shift / 8U] = static_cast<std::uint8_t>(row_schema >> shift);
+				}
+			}
+			static_cast<void>(store_.visit_matching_records(sorted_state_ids,
+				copy_existing_row, &existing_rows));
+		}
 
 		cursor = 0U;
 		std::size_t record_index = 0U;
@@ -472,30 +572,41 @@ namespace texas::solver::multiway
 	{
 		if (defer_directory_publication_ && staged_directory_pending_)
 			throw std::logic_error("external row committed lookup is unavailable before aggregate publication");
-		lookup_rows_impl(rows, output, false);
+		MultiwayExternalRowLookupScratch scratch;
+		lookup_rows_impl(rows, output, false, scratch);
 	}
 
 	void MultiwayExternalRowIndex::lookup_rows_for_coordinator(
 		const std::vector<MultiwaySparseRowShape>& rows,
 		std::vector<MultiwayExternalRowMetadata>& output) const
 	{
-		lookup_rows_impl(rows, output, true);
+		MultiwayExternalRowLookupScratch scratch;
+		lookup_rows_impl(rows, output, true, scratch);
+	}
+
+	void MultiwayExternalRowIndex::lookup_rows_for_coordinator(
+		const std::vector<MultiwaySparseRowShape>& rows,
+		std::vector<MultiwayExternalRowMetadata>& output,
+		MultiwayExternalRowLookupScratch& scratch) const
+	{
+		lookup_rows_impl(rows, output, true, scratch);
 	}
 
 	void MultiwayExternalRowIndex::lookup_rows_impl(
 		const std::vector<MultiwaySparseRowShape>& rows,
-		std::vector<MultiwayExternalRowMetadata>& output, bool include_staged) const
+		std::vector<MultiwayExternalRowMetadata>& output, bool include_staged,
+		MultiwayExternalRowLookupScratch& scratch) const
 	{
-#pragma pack(push, 8)
-		struct Query
-		{
-			std::uint64_t state_id = 0U;
-			std::size_t row_index = 0U;
-			std::int32_t seat = -1;
-		};
-#pragma pack(pop)
-		std::vector<Query> queries;
-		queries.reserve(rows.size());
+		const auto initial_generation = store_.generation();
+		scratch.lookup_complete_ = false;
+		scratch.includes_staged_ = include_staged && staged_directory_pending_;
+		scratch.directory_was_invalid_ = directory_invalid_;
+		scratch.index_identity_ = instance_identity_;
+		scratch.row_generation_ = 0U;
+		auto& queries = scratch.queries_;
+		queries.clear();
+		if (queries.capacity() < rows.size())
+			queries.reserve(rows.size());
 		output.assign(rows.size(), MultiwayExternalRowMetadata{});
 		for (std::size_t index = 0U; index < rows.size(); ++index)
 		{
@@ -503,53 +614,81 @@ namespace texas::solver::multiway
 			if (infoset.public_state.value != 0U && infoset.seat >= 0 && infoset.seat < 6)
 				queries.push_back({ infoset.public_state.value, index, infoset.seat });
 		}
-		std::sort(queries.begin(), queries.end(), [](const Query& left, const Query& right) {
+		std::sort(queries.begin(), queries.end(), [](const auto& left, const auto& right) {
 			return left.state_id != right.state_id
 				? left.state_id < right.state_id
 				: left.seat != right.seat ? left.seat < right.seat
 										  : left.row_index < right.row_index;
 		});
-		std::vector<std::uint64_t> sorted_state_ids;
-		sorted_state_ids.reserve(queries.size());
+		auto& sorted_state_ids = scratch.sorted_state_ids_;
+		sorted_state_ids.clear();
+		if (sorted_state_ids.capacity() < queries.size())
+			sorted_state_ids.reserve(queries.size());
+		auto& states = scratch.states_;
+		states.clear();
+		if (states.capacity() < queries.size())
+			states.reserve(queries.size());
 		for (const auto& query : queries)
 		{
-			const auto cached = lookup_cached(query.state_id, query.seat,
-				output[query.row_index], include_staged);
-			if (cached != 0U)
-				continue;
-			if (sorted_state_ids.empty() || sorted_state_ids.back() != query.state_id)
-				sorted_state_ids.push_back(query.state_id);
+			if (states.empty() || states.back().state_id != query.state_id)
+			{
+				MultiwayExternalRowLookupState state{};
+				state.state_id = query.state_id;
+				const DirectoryEntry* entry = nullptr;
+				if (!directory_invalid_)
+				{
+					if (include_staged)
+						entry = find_directory_entry(staged_directory_, query.state_id);
+					if (entry == nullptr)
+						entry = find_directory_entry(resident_directory_, query.state_id);
+				}
+				if (entry != nullptr)
+				{
+					state.seat_mask = entry->seat_mask;
+					state.record_present = true;
+					state.seats = entry->seats;
+				}
+				else
+					sorted_state_ids.push_back(query.state_id);
+				states.push_back(state);
+			}
 		}
-		if (sorted_state_ids.empty())
-			return;
 
 #pragma pack(push, 8)
 		struct LookupContext
 		{
-			const std::vector<Query>* queries = nullptr;
-			std::vector<MultiwayExternalRowMetadata>* output = nullptr;
-			std::size_t next_query = 0U;
+			std::vector<MultiwayExternalRowLookupState>* states = nullptr;
+			std::size_t next_state = 0U;
 			std::uint32_t page_width = 0U;
 		};
 #pragma pack(pop)
-		LookupContext context{ &queries, &output, 0U, page_width_ };
+		LookupContext context{ &states, 0U, page_width_ };
 		const auto visit = [](void* raw_context, std::uint64_t state_id,
 							   const std::uint8_t* payload, std::size_t payload_size) -> bool {
 			auto& current = *static_cast<LookupContext*>(raw_context);
 			constexpr std::size_t row_payload_size = 8U + 6U * 24U;
 			if (payload == nullptr || payload_size != row_payload_size || read_u32(payload) != 0x3152574dU || read_u32(payload + 4U) != 1U)
 				throw std::invalid_argument("external row metadata record schema is invalid");
-			while (current.next_query < current.queries->size() && (*current.queries)[current.next_query].state_id < state_id)
-				++current.next_query;
-			while (current.next_query < current.queries->size() && (*current.queries)[current.next_query].state_id == state_id)
+			while (current.next_state < current.states->size() && (*current.states)[current.next_state].state_id < state_id)
+				++current.next_state;
+			if (current.next_state == current.states->size() || (*current.states)[current.next_state].state_id != state_id)
+				throw std::logic_error("external row lookup returned an unrequested state");
+			auto& result = (*current.states)[current.next_state++];
+			result.record_present = true;
+			for (std::size_t seat = 0U; seat < result.seats.size(); ++seat)
 			{
-				const auto& query = (*current.queries)[current.next_query++];
-				const auto slot = 8U + static_cast<std::size_t>(query.seat) * 24U;
+				const auto slot = 8U + seat * 24U;
 				if (payload[slot] == 0U)
+				{
+					for (std::size_t index = slot + 1U; index < slot + 24U; ++index)
+						if (payload[index] != 0U)
+							throw std::invalid_argument("external row absent-seat metadata is nonzero");
 					continue;
+				}
 				if (payload[slot] != 1U || payload[slot + 2U] != 0U || payload[slot + 3U] != 0U || read_u32(payload + slot + 20U) != 0U)
 					throw std::invalid_argument("external row metadata flags or reserved fields are invalid");
-				auto& row = (*current.output)[query.row_index];
+				result.seat_mask |= static_cast<std::uint8_t>(1U << seat);
+				auto& row = result.seats[seat];
 				row.action_count = payload[slot + 1U];
 				row.bucket_count = read_u32(payload + slot + 4U);
 				row.first_page_id = read_u64(payload + slot + 8U);
@@ -563,7 +702,23 @@ namespace texas::solver::multiway
 			}
 			return true;
 		};
-		static_cast<void>(store_.visit_matching_records(sorted_state_ids, visit, &context));
+		if (!sorted_state_ids.empty())
+			static_cast<void>(store_.visit_matching_records(sorted_state_ids, visit, &context));
+		for (const auto& query : queries)
+		{
+			const auto state = std::lower_bound(states.begin(), states.end(), query.state_id,
+				[](const MultiwayExternalRowLookupState& item, std::uint64_t key) {
+					return item.state_id < key;
+				});
+			if (state != states.end() && state->state_id == query.state_id &&
+				(state->seat_mask & static_cast<std::uint8_t>(1U << query.seat)) != 0U)
+				output[query.row_index] = state->seats[static_cast<std::size_t>(query.seat)];
+		}
+		if (store_.generation() == initial_generation)
+		{
+			scratch.row_generation_ = initial_generation;
+			scratch.lookup_complete_ = true;
+		}
 	}
 
 	bool MultiwayExternalRowIndex::visit_ordered_rows(

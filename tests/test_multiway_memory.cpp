@@ -2,12 +2,14 @@
 #include "solver/multiway/blueprint/multiway_export.hpp"
 #include "solver/multiway/continuation/multiway_continuation_selector.hpp"
 #include "solver/multiway/engine/multiway_compact_storage.hpp"
+#include "solver/multiway/engine/multiway_external_storage.hpp"
 #include "solver/multiway/engine/multiway_traversal.hpp"
 #include "solver/multiway/engine/multiway_allocation_probe.hpp"
 #include "util/tracy.hpp"
 #include "test_harness.hpp"
 
 #include <cstddef>
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <limits>
@@ -694,6 +696,47 @@ TEST_CASE(multiway_memory_preflight_rejects_synthetic_maximums_without_estimate_
 	EXPECT_EQ(rejected.status, texas::MultiwayMemoryStatus::Rejected);
 	EXPECT_EQ(rejected.highest_admitted_stage, texas::MultiwayMemoryAdmissionStage::None);
 	EXPECT_EQ(rejected.estimate.total_bytes, std::numeric_limits<std::uint64_t>::max());
+}
+
+TEST_CASE(multiway_memory_preflight_admits_external_coordinator_scratch_and_growth_peak)
+{
+	using namespace texas::solver::multiway;
+	auto configured = limits();
+	configured.storage_backend = MultiwaySolverLimits::StorageBackend::ExternalCompactInt32;
+	configured.max_sparse_rows = 8U;
+	configured.external_storage.directory = "memory_external_scratch_fixture";
+	configured.external_storage.public_catalog_cache_bytes = 65536U;
+	configured.external_storage.row_page_cache_bytes = 65536U;
+	configured.external_storage.maximum_wal_bytes = 65536U;
+	configured.external_storage.segment_target_bytes = 65536U;
+	configured.external_storage.compaction_fan_in = 2U;
+	configured.external_storage.compaction_scratch_bytes = 65536U;
+	configured.external_storage.disk_reserve_bytes = 1024U * 1024U;
+	configured.external_storage.synchronous_durability = false;
+	const auto result = texas::preflight_multiway_memory(
+		configured, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U });
+	const auto per_row = sizeof(MultiwayExternalRowLookupQuery) + sizeof(std::uint64_t) +
+		sizeof(MultiwayExternalRowMetadata) + sizeof(MultiwaySparseRowShape) +
+		sizeof(MultiwayExternalRowLookupState);
+	const auto largest = std::max({ sizeof(MultiwayExternalRowLookupQuery), sizeof(std::uint64_t),
+		sizeof(MultiwayExternalRowMetadata), sizeof(MultiwaySparseRowShape),
+		sizeof(MultiwayExternalRowLookupState) });
+	EXPECT_EQ(result.estimate.coordinator_admission_scratch_bytes, 2U * 8U * per_row);
+	EXPECT_EQ(result.estimate.coordinator_admission_reallocation_peak_bytes, 2U * 8U * largest);
+	EXPECT_EQ(result.estimate.ledger.coordinator_admission_scratch_bytes,
+		result.estimate.coordinator_admission_scratch_bytes);
+	EXPECT_EQ(result.estimate.ledger.coordinator_admission_reallocation_peak_bytes,
+		result.estimate.coordinator_admission_reallocation_peak_bytes);
+	EXPECT_EQ(result.estimate.configured_capacity_growth_bytes,
+		result.estimate.public_state_bytes + result.estimate.blueprint_index_bytes +
+		result.estimate.range_row_bytes + result.estimate.future_bucket_cache_bytes +
+		result.estimate.off_tree_menu_bytes + result.estimate.export_bytes +
+		result.estimate.sparse_row_bytes + result.estimate.compact_page_bytes +
+		result.estimate.sparse_value_bytes + result.estimate.coordinator_admission_scratch_bytes +
+		result.estimate.worker_delta_bytes + result.estimate.discovery_stream_bytes +
+		result.estimate.merge_scratch_bytes + result.estimate.continuation_scratch_bytes +
+		result.estimate.worker_traversal_scratch_bytes +
+		result.estimate.external_storage_cache_bytes + result.estimate.external_storage_scratch_bytes);
 }
 
 TEST_CASE(multiway_memory_estimate_separates_zero_mapping_from_baselines)
