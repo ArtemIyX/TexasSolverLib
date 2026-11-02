@@ -303,6 +303,8 @@ def main() -> int:
     parser.add_argument("--trainer", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--batch-cap", type=int, default=8)
+    parser.add_argument("--workers", type=int, default=1,
+                        help="requested training worker count (1..16; capped by batch-cap)")
     parser.add_argument("--run-id")
     parser.add_argument("--negative-row-cache", choices=("on", "off"), default="on",
                         help="enable or disable negative row caching for a controlled comparison")
@@ -322,6 +324,9 @@ def main() -> int:
     args = parser.parse_args()
     if not 1 <= args.seconds <= 600 or not 1 <= args.batch_cap < 50:
         parser.error("seconds must be 1..600 and batch-cap must be 1..49")
+    if not 1 <= args.workers <= 16:
+        parser.error("workers must be 1..16")
+    effective_workers = min(args.workers, args.batch_cap)
     if not 1 <= args.tracy_port <= 65535:
         parser.error("tracy-port must be in 1..65535")
     trainer = args.trainer.resolve(strict=True)
@@ -371,7 +376,7 @@ def main() -> int:
     config.write_text("\n".join(config_lines) + "\n", encoding="utf-8")
     trainer_hash, bucket_hash = sha256(trainer), sha256(BUCKETS)
     config_hash = sha256(config)
-    argv = [str(trainer), "--config", str(config), "--batches", str(args.batch_cap), "--threads", "1",
+    argv = [str(trainer), "--config", str(config), "--batches", str(args.batch_cap), "--threads", str(effective_workers),
             "--scheduler", "fixed", "--pb12-targeted-coverage", "--pb12-disk-amplification-bound",
             "--progress", "true", "--progress-every", "1", "--progress-memory", "true", "--progress-speed", "true"]
     manifest = {"schema_version": 1, "run_id": run_id, "measurement_only": True,
@@ -383,11 +388,12 @@ def main() -> int:
                 "input_sha256": bucket_hash, "command_arguments": argv[1:], "machine": {
                     "computer": platform.node(), "os": platform.platform(), "logical_processors": os.cpu_count()},
                 "fixed_profile": {"players": 6, "bucket_counts": "12/12/12", "backend": "ExternalCompactInt32",
-                    "worker_count": 1, "trajectories_per_batch": 1000, "seed": 1, "checkpoint_interval": 1,
+                    "worker_count": effective_workers, "trajectories_per_batch": 1000, "seed": 1, "checkpoint_interval": 1,
                     "synchronous_durability": True, "maximum_public_states": 5_000_000,
                     "maximum_sparse_rows": 5_000_000, "maximum_sparse_values": 100_000_000,
                     "public_catalog_cache_bytes": 67_108_864, "row_page_cache_bytes": 268_435_456},
                 "diagnostic_overrides": {"batch_argument": args.batch_cap, "deadline_seconds": args.seconds,
+                    "requested_worker_count": args.workers, "effective_worker_count": effective_workers,
                     "fresh_output_paths": str(run_dir), "profile_search_stages": args.profile_search_stages,
                     "profile_external_row_lookups": args.profile_external_row_lookups,
                     "external_row_lookup_profile_scope": "per row-index ExternalRecordStore lookup under the store lock; includes cache/filter/index/run/read work, excludes mutex wait, and overlaps lower-level read timers",
