@@ -5,8 +5,12 @@ namespace texas::solver::multiway
 	MultiwayExternalCompactStorage::MultiwayExternalCompactStorage(
 		MultiwayExternalStorageConfig row_config, MultiwayExternalStorageConfig page_config,
 		std::uint32_t page_width, std::uint64_t page_cache_bytes,
-		std::uint64_t maximum_page_id)
-		: rows_(std::move(row_config), page_width), pages_(std::move(page_config), page_width, page_cache_bytes, maximum_page_id), next_page_id_(rows_.next_page_id()), page_width_(page_width)
+		std::uint64_t maximum_page_id, std::uint64_t resident_directory_budget_bytes,
+		std::uint64_t staged_directory_budget_bytes, bool defer_directory_publication)
+		: rows_(std::move(row_config), page_width, resident_directory_budget_bytes,
+			staged_directory_budget_bytes, defer_directory_publication),
+		  pages_(std::move(page_config), page_width, page_cache_bytes, maximum_page_id),
+		  next_page_id_(rows_.next_page_id()), page_width_(page_width)
 	{
 		if (page_width_ == 0U)
 			throw std::invalid_argument("external compact storage page width is zero");
@@ -68,11 +72,35 @@ namespace texas::solver::multiway
 		return true;
 	}
 
+	bool MultiwayExternalCompactStorage::lookup_row_for_coordinator(
+		MultiwayInfosetId infoset, MultiwayExternalRowBinding& output) const
+	{
+		MultiwayExternalRowMetadata row{};
+		if (!rows_.lookup_for_coordinator(infoset.public_state, infoset.seat, row))
+		{
+			output = {};
+			return false;
+		}
+		output.state_id_ = infoset.public_state.value;
+		output.owner_ = &rows_;
+		output.owner_identity_ = rows_.instance_identity();
+		output.seat_ = infoset.seat;
+		output.row_ = row;
+		return true;
+	}
+
 	void MultiwayExternalCompactStorage::lookup_rows(
 		const std::vector<MultiwaySparseRowShape>& rows,
 		std::vector<MultiwayExternalRowMetadata>& output) const
 	{
 		rows_.lookup_rows(rows, output);
+	}
+
+	void MultiwayExternalCompactStorage::lookup_rows_for_coordinator(
+		const std::vector<MultiwaySparseRowShape>& rows,
+		std::vector<MultiwayExternalRowMetadata>& output) const
+	{
+		rows_.lookup_rows_for_coordinator(rows, output);
 	}
 
 	bool MultiwayExternalCompactStorage::visit_ordered_rows(

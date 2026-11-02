@@ -232,7 +232,7 @@ namespace texas::solver::multiway
 		}
 		std::vector<MultiwayExternalRowMetadata> external_existing_rows;
 		if (external)
-			external_storage_->compact_storage().lookup_rows(rows, external_existing_rows);
+			external_storage_->compact_storage().lookup_rows_for_coordinator(rows, external_existing_rows);
 		std::size_t new_row_count = 0U;
 		std::size_t new_value_count = 0U;
 		for (std::size_t row_index = 0U; row_index < rows.size(); ++row_index)

@@ -912,7 +912,10 @@ namespace texas::solver::multiway
 		/** Opens the external row index and bounded compact-page cache. */
 		MultiwayExternalCompactStorage(MultiwayExternalStorageConfig row_config,
 			MultiwayExternalStorageConfig page_config, std::uint32_t page_width,
-			std::uint64_t page_cache_bytes, std::uint64_t maximum_page_id = 0U);
+			std::uint64_t page_cache_bytes, std::uint64_t maximum_page_id = 0U,
+			std::uint64_t resident_directory_budget_bytes = 0U,
+			std::uint64_t staged_directory_budget_bytes = 0U,
+			bool defer_directory_publication = false);
 		void admit_rows(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
 			const std::vector<MultiwaySparseRowShape>& rows);
 		void begin_batch(std::uint64_t batch_number, std::uint64_t merge_fingerprint);
@@ -921,7 +924,11 @@ namespace texas::solver::multiway
 		void set_merge_fingerprint(std::uint64_t merge_fingerprint);
 		[[nodiscard]] bool lookup_row(MultiwayInfosetId infoset,
 			MultiwayExternalRowBinding& output) const;
+		[[nodiscard]] bool lookup_row_for_coordinator(MultiwayInfosetId infoset,
+			MultiwayExternalRowBinding& output) const;
 		void lookup_rows(const std::vector<MultiwaySparseRowShape>& rows,
+			std::vector<MultiwayExternalRowMetadata>& output) const;
+		void lookup_rows_for_coordinator(const std::vector<MultiwaySparseRowShape>& rows,
 			std::vector<MultiwayExternalRowMetadata>& output) const;
 		[[nodiscard]] bool visit_ordered_rows(
 			MultiwayExternalRowIndex::OrderedRowVisitor visitor, void* context) const;
@@ -953,6 +960,8 @@ namespace texas::solver::multiway
 			std::uint32_t bucket, std::uint8_t action, double threshold) const;
 		/** Publishes all dirty pages in the active batch. */
 		void commit_batch();
+		/** Publishes staged row-directory updates after aggregate manifest commit. */
+		void publish_staged_row_directory() noexcept { rows_.publish_staged_directory(); }
 		/** Restores page contents and discards unpublished batch changes. */
 		void abort_batch();
 		void compact(bool retain_input_runs = false);
@@ -998,7 +1007,9 @@ namespace texas::solver::multiway
 			MultiwayExternalStorageConfig page_config,
 			std::uint32_t page_width, std::uint64_t row_page_cache_bytes,
 			std::size_t maximum_ancestry_depth, bool synchronous_durability,
-			std::uint64_t maximum_page_id = 0U);
+			std::uint64_t maximum_page_id = 0U,
+			std::uint64_t resident_directory_budget_bytes = 0U,
+			std::uint64_t staged_directory_budget_bytes = 0U);
 		void initialize_root(const MultiwayPublicStateDescriptor& root);
 		[[nodiscard]] std::uint64_t next_batch_number() const;
 		void begin_batch(std::uint64_t batch_number);
@@ -1037,6 +1048,8 @@ namespace texas::solver::multiway
 		std::uint32_t page_width_ = 0U;
 		std::uint64_t row_page_cache_bytes_ = 0U;
 		std::uint64_t maximum_page_id_ = 0U;
+		std::uint64_t resident_directory_budget_bytes_ = 0U;
+		std::uint64_t staged_directory_budget_bytes_ = 0U;
 		std::size_t maximum_ancestry_depth_ = 0U;
 		std::uint64_t batch_number_ = 0U;
 		std::array<std::uint64_t, 3U> batch_base_generations_{};

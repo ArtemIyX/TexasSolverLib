@@ -1415,13 +1415,14 @@ TEST_CASE(multiway_external_training_storage_commits_components_atomically)
 	std::uint64_t committed_content_hash = 0U;
 	{
 		MultiwayExternalTrainingStorage storage(directory.path(), catalog_config,
-			row_config, page_config, 16U, 65536U, 8U, false);
+			row_config, page_config, 16U, 65536U, 8U, false, 0U, 4096U, 4096U);
 		storage.begin_batch(1U);
 		storage.append_discovered_catalog(0x101U, { descriptor, second_descriptor }, { 1U, 1U });
 		storage.admit_rows(0x102U, { shape });
 		storage.begin_page_batch();
 		MultiwayExternalRowBinding binding{};
-		EXPECT_TRUE(storage.compact_storage().lookup_row(shape.infoset, binding));
+		EXPECT_TRUE(storage.compact_storage().lookup_row_for_coordinator(shape.infoset, binding));
+		EXPECT_THROW(storage.compact_storage().lookup_row(shape.infoset, binding), std::logic_error);
 		EXPECT_EQ(binding.public_state(), node.id);
 		EXPECT_EQ(binding.seat(), 0);
 		EXPECT_EQ(binding.bucket_count(), shape.bucket_count);
@@ -1431,11 +1432,12 @@ TEST_CASE(multiway_external_training_storage_commits_components_atomically)
 		auto page = storage.compact_storage().pin_bucket(binding, 1U, true);
 		storage.compact_storage().apply_delta(page, 1U, 2.0, 3.0);
 		storage.compact_storage().unpin_bucket(page);
-		EXPECT_TRUE(!storage.compact_storage().lookup_row({ { 99U }, 0 }, binding));
+		EXPECT_TRUE(!storage.compact_storage().lookup_row_for_coordinator({ { 99U }, 0 }, binding));
 		EXPECT_EQ(binding.public_state().value, 0U);
 		EXPECT_EQ(binding.seat(), -1);
 		EXPECT_EQ(binding.bucket_count(), 0U);
 		storage.commit_batch(0xabcU, 1U, 4U);
+		EXPECT_TRUE(storage.compact_storage().lookup_row(shape.infoset, binding));
 		EXPECT_EQ(storage.current_manifest().generation, 1U);
 		EXPECT_EQ(storage.current_manifest().public_state_count, 2U);
 		EXPECT_EQ(storage.current_manifest().row_count, 1U);
@@ -1446,7 +1448,7 @@ TEST_CASE(multiway_external_training_storage_commits_components_atomically)
 	}
 	{
 		MultiwayExternalTrainingStorage reopened(directory.path(), catalog_config,
-			row_config, page_config, 16U, 65536U, 8U, false);
+			row_config, page_config, 16U, 65536U, 8U, false, 0U, 4096U, 4096U);
 		EXPECT_EQ(reopened.current_manifest().committed_batch_number, 1U);
 		EXPECT_EQ(reopened.current_manifest().content_hash, committed_content_hash);
 		EXPECT_TRUE(reopened.catalog().contains(node.id));
@@ -1472,7 +1474,7 @@ TEST_CASE(multiway_external_training_storage_commits_components_atomically)
 		reopened.admit_rows(0x202U, { child_shape });
 		reopened.begin_page_batch();
 		MultiwayExternalRowBinding child_binding{};
-		EXPECT_TRUE(reopened.compact_storage().lookup_row(child_shape.infoset, child_binding));
+		EXPECT_TRUE(reopened.compact_storage().lookup_row_for_coordinator(child_shape.infoset, child_binding));
 		auto dirty_page = reopened.compact_storage().pin_bucket(child_binding, 0U, true);
 		reopened.compact_storage().apply_delta(dirty_page, 0U, 1.0, 1.0);
 		reopened.compact_storage().unpin_bucket(dirty_page);
@@ -1769,7 +1771,7 @@ TEST_CASE(multiway_external_batched_pages_recover_uncommitted_flush_and_checkpoi
 		storage.admit_rows(0x10U, { shape });
 		storage.begin_page_batch();
 		MultiwayExternalRowBinding row;
-		EXPECT_TRUE(storage.compact_storage().lookup_row(shape.infoset, row));
+		EXPECT_TRUE(storage.compact_storage().lookup_row_for_coordinator(shape.infoset, row));
 		for (std::uint32_t bucket = 0U; bucket < 2U; ++bucket)
 			storage.compact_storage().apply_delta(row, bucket, 0U, 1.0 + bucket, 1.0);
 		storage.commit_batch(0x11U, 1U, 4U);
@@ -1811,7 +1813,8 @@ TEST_CASE(multiway_external_training_rolls_back_when_publication_observer_fails)
 	auto page_config = config(directory.path() / "pages");
 	page_config.compaction_scratch_bytes = 32768U;
 	MultiwayExternalTrainingStorage storage(directory.path(), config(directory.path() / "catalog"),
-		config(directory.path() / "rows"), page_config, 16U, 65536U, 8U, false);
+		config(directory.path() / "rows"), page_config, 16U, 65536U, 8U, false,
+		0U, 4096U, 4096U);
 	MultiwayPublicStateDescriptor root{};
 	root.id.value = 0x1234U;
 	root.canonical_history_id = 0x5678U;
@@ -1827,7 +1830,7 @@ TEST_CASE(multiway_external_training_rolls_back_when_publication_observer_fails)
 	storage.admit_rows(0x10U, { shape });
 	storage.begin_page_batch();
 	MultiwayExternalRowBinding binding;
-	EXPECT_TRUE(storage.compact_storage().lookup_row(shape.infoset, binding));
+	EXPECT_TRUE(storage.compact_storage().lookup_row_for_coordinator(shape.infoset, binding));
 	storage.compact_storage().apply_delta(binding, 0U, 0U, 1.0, 1.0);
 	EXPECT_THROW(storage.commit_batch(0x11U, 1U, 2U), std::runtime_error);
 	storage.abort_batch();
@@ -1888,7 +1891,7 @@ TEST_CASE(multiway_external_training_generation_hash_is_deterministic)
 		storage.admit_rows(0x102U, { shape });
 		storage.begin_page_batch();
 		MultiwayExternalRowBinding binding{};
-		EXPECT_TRUE(storage.compact_storage().lookup_row(shape.infoset, binding));
+		EXPECT_TRUE(storage.compact_storage().lookup_row_for_coordinator(shape.infoset, binding));
 		auto page = storage.compact_storage().pin_bucket(binding, 1U, true);
 		storage.compact_storage().apply_delta(page, 1U, 2.0, 3.0);
 		storage.compact_storage().unpin_bucket(page);

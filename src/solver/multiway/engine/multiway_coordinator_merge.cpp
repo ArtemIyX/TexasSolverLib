@@ -303,7 +303,7 @@ namespace texas::solver::multiway
 				{
 					if (!have_external_row || external_row_infoset != delta.infoset)
 					{
-						if (!external_storage_->compact_storage().lookup_row(delta.infoset, external_row))
+						if (!external_storage_->compact_storage().lookup_row_for_coordinator(delta.infoset, external_row))
 							throw std::invalid_argument("multiway delta does not match an admitted external row");
 						external_row_infoset = delta.infoset;
 						have_external_row = true;
