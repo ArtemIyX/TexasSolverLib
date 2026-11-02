@@ -520,6 +520,9 @@ namespace texas::solver::multiway
 				if (worker_index < batch_count)
 				{
 					auto& scratch = worker_scratch_[worker_index];
+					auto external_read_epoch = immutable_epochs_
+						? traversal_.begin_external_read_epoch()
+						: MultiwayExternalCompactPages::ReadEpoch{};
 #if !defined(TEXASSOLVER_TRACY_ENABLED) || !TEXASSOLVER_TRACY_ENABLED
 					MultiwayAllocationProbeScope allocation_scope(scratch.allocation_probe);
 #endif
@@ -553,7 +556,8 @@ namespace texas::solver::multiway
 									nullptr,
 									&scratch.action_menu_scratch,
 									immutable_epochs_ ? &scratch.discovery : nullptr,
-									&scratch.traversal_scratch);
+									&scratch.traversal_scratch,
+									external_read_epoch ? &external_read_epoch : nullptr);
 								scratch.peak_regret_delta_entries = std::max(
 									scratch.peak_regret_delta_entries, static_cast<std::uint64_t>(scratch.stream.size()));
 								scratch.peak_continuation_delta_entries = std::max(

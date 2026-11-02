@@ -332,6 +332,21 @@ TEST_CASE(multiway_external_negative_row_cache_modes_preserve_solver_output)
 	EXPECT_EQ(disabled_rows.negative_cache_hits, 0U);
 }
 
+TEST_CASE(multiway_external_read_epoch_releases_after_runner_cancellation)
+{
+	TestDirectory directories;
+	const auto external_config = workflow_config(directories.child("cancelled"), false);
+	ParallelTrainingFixture fixture(1U, 256U, 2048U, true,
+		texas::MultiwaySchedulerMode::Fixed, texas::MULTIWAY_DYNAMIC_SCHEDULER_CHUNK_SIZE,
+		false, texas::MultiwaySearchProfileMode::Disabled, 0U, 0U, 0U, 0U,
+		external_config);
+	const auto deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
+	const auto result = fixture.runner.run(0U, 1U, 0x77U, 1.0, deadline);
+	EXPECT_EQ(result.trajectories_attempted, 0U);
+	EXPECT_TRUE(!result.clean);
+	EXPECT_EQ(fixture.coordinator.prune_negative_regrets(), 0U);
+}
+
 TEST_CASE(multiway_memory_worker_attribution_scales_from_one_to_four_workers)
 {
 	ParallelTrainingFixture one(1U, 64U, 32U);

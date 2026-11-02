@@ -372,6 +372,9 @@ void MultiwayTraversalFrame::refresh_identity(
 		MultiwayPublicParentEdge edge_scratch;
 		MultiwayBettingSnapshot leaf_betting_scratch;
 		std::vector<std::uint8_t> leaf_board_scratch;
+		std::array<std::int32_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS>* external_read_regrets = nullptr;
+		std::array<std::uint64_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS>* external_read_masses = nullptr;
+		const MultiwayExternalCompactPages::ReadEpoch* external_read_epoch = nullptr;
 		bool accepted = true;
 	};
 #pragma pack(pop)
@@ -392,6 +395,8 @@ void MultiwayTraversalFrame::refresh_identity(
 		bool row_was_admitted = false;
 		bool external_row_binding = false;
 		MultiwayExternalRowBinding row_binding{};
+		std::optional<MultiwayExternalCompactStorage::PinnedBucket> external_read_bucket;
+		bool has_external_read_bucket = false;
 		std::array<Probability, MULTIWAY_MAX_TRAVERSAL_ACTIONS> strategy{};
 		std::array<std::optional<games::multiway::MultiwayFixedState>, MULTIWAY_MAX_TRAVERSAL_ACTIONS> successors;
 		std::array<Value, MULTIWAY_MAX_TRAVERSAL_ACTIONS> action_values{};
@@ -722,6 +727,11 @@ namespace
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::RegretMatching);
 			if (decision.external_row_binding)
+				acquire_external_read_bucket(decision);
+			if (decision.external_row_binding && decision.has_external_read_bucket)
+				coordinator_->regret_matched_strategy_into_epoch(
+					*decision.external_read_bucket, strategy.data(), action_count);
+			else if (decision.external_row_binding)
 				coordinator_->regret_matched_strategy_into_epoch(
 					decision.row_binding, bucket, strategy.data(), action_count);
 			else if (context.discovery_stream != nullptr)
@@ -767,6 +777,12 @@ namespace
 			if (decision.external_row_binding)
 			{
 				if (decision.row_was_admitted)
+					acquire_external_read_bucket(decision);
+				if (decision.has_external_read_bucket)
+					coordinator_->actions_below_regret_epoch(
+						*decision.external_read_bucket, pruning_.regret_threshold,
+						below_regret_by_action.data(), action_count);
+				else if (decision.row_was_admitted)
 					coordinator_->actions_below_regret_epoch(
 						decision.row_binding, bucket, pruning_.regret_threshold,
 						below_regret_by_action.data(), action_count);
@@ -806,6 +822,20 @@ namespace
 				for (std::size_t action = 0; action < action_count; ++action)
 					strategy[action] /= total;
 		}
+	}
+
+	void MultiwayRootExternalSamplingTraversal::acquire_external_read_bucket(
+		DecisionNodeContext& decision) const
+	{
+		auto& context = *decision.traversal;
+		if (decision.has_external_read_bucket || !decision.external_row_binding ||
+			!decision.row_was_admitted || context.external_read_epoch == nullptr ||
+			context.external_read_regrets == nullptr || context.external_read_masses == nullptr)
+			return;
+		decision.external_read_bucket.emplace(coordinator_->pin_external_read_bucket_epoch(
+			decision.row_binding, decision.bucket, *context.external_read_epoch,
+			context.external_read_regrets->data(), context.external_read_masses->data()));
+		decision.has_external_read_bucket = true;
 	}
 
 	Value MultiwayRootExternalSamplingTraversal::evaluate_decision_action(
@@ -997,9 +1027,25 @@ namespace
 		decision.frame_index = frame_index;
 		if (!prepare_decision_row(decision))
 			return 0.0;
+		struct ReleaseReadBucket
+		{
+			const MultiwaySolverCoordinator* coordinator;
+			DecisionNodeContext& decision;
+			~ReleaseReadBucket()
+			{
+				if (decision.has_external_read_bucket)
+					coordinator->unpin_external_read_bucket_epoch(*decision.external_read_bucket);
+			}
+		} release_read_bucket{ coordinator_, decision };
 		select_decision_strategy(decision);
 		build_decision_successors(decision);
 		adjust_decision_strategy_for_pruning(decision);
+		if (decision.has_external_read_bucket)
+		{
+			coordinator_->unpin_external_read_bucket_epoch(*decision.external_read_bucket);
+			decision.external_read_bucket.reset();
+			decision.has_external_read_bucket = false;
+		}
 		return evaluate_decision_actions(decision);
 	}
 
@@ -1164,17 +1210,18 @@ namespace
 		MultiwayBlueprintLookupAudit* lookup_audit,
 		std::vector<MultiwayActionDescriptor>* action_menu_scratch,
 		MultiwayDiscoveryStream* discovery_stream,
-		MultiwayTraversalScratch* traversal_scratch) const
+			MultiwayTraversalScratch* traversal_scratch,
+			const MultiwayExternalCompactPages::ReadEpoch* external_read_epoch) const
 	{
 		if (traversal_scratch != nullptr)
 			return run_with_scratch(
 				traverser, trajectory_id, seed, stream, iteration_weight, profile,
 				continuation_stream, batch_number, lookup_audit, action_menu_scratch,
-				discovery_stream, *traversal_scratch);
+				discovery_stream, *traversal_scratch, external_read_epoch);
 		return run_with_local_scratch(
 			traverser, trajectory_id, seed, stream, iteration_weight, profile,
 			continuation_stream, batch_number, lookup_audit, action_menu_scratch,
-			discovery_stream);
+			discovery_stream, external_read_epoch);
 	}
 
 	bool MultiwayRootExternalSamplingTraversal::run_with_local_scratch(
@@ -1188,14 +1235,15 @@ namespace
 		std::uint64_t batch_number,
 		MultiwayBlueprintLookupAudit* lookup_audit,
 		std::vector<MultiwayActionDescriptor>* action_menu_scratch,
-		MultiwayDiscoveryStream* discovery_stream) const
+		MultiwayDiscoveryStream* discovery_stream,
+		const MultiwayExternalCompactPages::ReadEpoch* external_read_epoch) const
 	{
 		MultiwayTraversalScratch local_scratch;
 		prepare_scratch(local_scratch);
 		return run_with_scratch(
 			traverser, trajectory_id, seed, stream, iteration_weight, profile,
 			continuation_stream, batch_number, lookup_audit, action_menu_scratch,
-			discovery_stream, local_scratch);
+			discovery_stream, local_scratch, external_read_epoch);
 	}
 
 	bool MultiwayRootExternalSamplingTraversal::run_with_scratch(
@@ -1210,7 +1258,8 @@ namespace
 		MultiwayBlueprintLookupAudit* lookup_audit,
 		std::vector<MultiwayActionDescriptor>* action_menu_scratch,
 		MultiwayDiscoveryStream* discovery_stream,
-		MultiwayTraversalScratch& traversal_scratch) const
+		MultiwayTraversalScratch& traversal_scratch,
+		const MultiwayExternalCompactPages::ReadEpoch* external_read_epoch) const
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.trajectory_run");
 		const auto& root_state = root_->public_state;
@@ -1242,6 +1291,12 @@ namespace
 		context.lookup_audit = lookup_audit;
 		context.action_menu_scratch = action_menu_scratch;
 		context.discovery_stream = discovery_stream;
+		context.external_read_epoch = external_read_epoch;
+		if (external_read_epoch != nullptr && static_cast<bool>(*external_read_epoch))
+		{
+			context.external_read_regrets = &traversal_scratch.external_read_regrets;
+			context.external_read_masses = &traversal_scratch.external_read_masses;
+		}
 		if (context.action_menu_scratch != nullptr)
 			context.action_menu_scratch->reserve(MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
 		else

@@ -534,6 +534,9 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactPages::compact(bool retain_input_runs)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before compaction");
 		for (const auto& page : pages_)
 			if (page.pin_count != 0U || page.dirty)
 				throw std::logic_error("external compact page compaction requires a clean cache");
@@ -543,6 +546,9 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactPages::compact_batch_runs(std::uint64_t base_generation)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before compaction");
 		for (const auto& page : pages_)
 			if (page.pin_count != 0U || page.dirty)
 				throw std::logic_error("external compact page compaction requires a clean cache");
@@ -552,6 +558,9 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactPages::reclaim_orphans()
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before cleanup");
 		for (const auto& page : pages_)
 			if (page.pin_count != 0U || page.dirty)
 				throw std::logic_error("external compact page cleanup requires a clean cache");
@@ -560,6 +569,7 @@ namespace texas::solver::multiway
 
 	void MultiwayExternalCompactStorage::compact(bool retain_input_runs)
 	{
+		auto mutation_guard = pages_.begin_mutation_guard();
 		rows_.compact(retain_input_runs);
 		pages_.compact(retain_input_runs);
 	}
@@ -567,12 +577,14 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactStorage::compact_batch_runs(
 		std::uint64_t base_row_generation, std::uint64_t base_page_generation)
 	{
+		auto mutation_guard = pages_.begin_mutation_guard();
 		rows_.compact_batch_runs(base_row_generation);
 		pages_.compact_batch_runs(base_page_generation);
 	}
 
 	void MultiwayExternalCompactStorage::reclaim_orphans()
 	{
+		auto mutation_guard = pages_.begin_mutation_guard();
 		rows_.reclaim_orphans();
 		pages_.reclaim_orphans();
 	}

@@ -168,6 +168,8 @@ namespace texas::solver::multiway
 		MultiwayPublicParentEdge incoming_edge;
 		MultiwayBettingSnapshot leaf_betting;
 		std::vector<std::uint8_t> leaf_board;
+		std::array<std::int32_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> external_read_regrets{};
+		std::array<std::uint64_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> external_read_masses{};
 	};
 #pragma pack(pop)
 
@@ -431,7 +433,12 @@ namespace texas::solver::multiway
 			MultiwayBlueprintLookupAudit* lookup_audit = nullptr,
 			std::vector<MultiwayActionDescriptor>* action_menu_scratch = nullptr,
 			MultiwayDiscoveryStream* discovery_stream = nullptr,
-			MultiwayTraversalScratch* traversal_scratch = nullptr) const;
+			MultiwayTraversalScratch* traversal_scratch = nullptr,
+			const MultiwayExternalCompactPages::ReadEpoch* external_read_epoch = nullptr) const;
+		[[nodiscard]] MultiwayExternalCompactPages::ReadEpoch begin_external_read_epoch() const
+		{
+			return coordinator_->begin_external_read_epoch();
+		}
 
 		/** @brief Reserves variable-length traversal scratch before worker dispatch. */
 		void prepare_scratch(MultiwayTraversalScratch& scratch) const;
@@ -462,6 +469,7 @@ namespace texas::solver::multiway
 		struct DecisionNodeContext;
 
 		[[nodiscard]] bool prepare_decision_row(DecisionNodeContext& decision) const;
+		void acquire_external_read_bucket(DecisionNodeContext& decision) const;
 		void select_decision_strategy(DecisionNodeContext& decision) const;
 		void build_decision_successors(DecisionNodeContext& decision) const;
 		void adjust_decision_strategy_for_pruning(DecisionNodeContext& decision) const;
@@ -500,7 +508,8 @@ namespace texas::solver::multiway
 			MultiwayBlueprintLookupAudit* lookup_audit,
 			std::vector<MultiwayActionDescriptor>* action_menu_scratch,
 			MultiwayDiscoveryStream* discovery_stream,
-			MultiwayTraversalScratch& traversal_scratch) const;
+			MultiwayTraversalScratch& traversal_scratch,
+			const MultiwayExternalCompactPages::ReadEpoch* external_read_epoch) const;
 
 		[[nodiscard]] bool run_with_local_scratch(
 			PlayerId traverser,
@@ -513,7 +522,8 @@ namespace texas::solver::multiway
 			std::uint64_t batch_number,
 			MultiwayBlueprintLookupAudit* lookup_audit,
 			std::vector<MultiwayActionDescriptor>* action_menu_scratch,
-			MultiwayDiscoveryStream* discovery_stream) const;
+			MultiwayDiscoveryStream* discovery_stream,
+			const MultiwayExternalCompactPages::ReadEpoch* external_read_epoch) const;
 
 		MultiwaySolverCoordinator* coordinator_ = nullptr;
 		const MultiwayRootSnapshot* root_ = nullptr;

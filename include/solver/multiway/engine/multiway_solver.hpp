@@ -11,6 +11,7 @@
 #include "solver/multiway/engine/multiway_cfr.hpp"
 #include "solver/multiway/engine/multiway_scheduler.hpp"
 #include "solver/multiway/engine/multiway_external_observer.hpp"
+#include "solver/multiway/engine/multiway_external_storage.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -1096,6 +1097,19 @@ namespace texas::solver::multiway
 			std::uint64_t terminal_visits,
 			std::uint64_t leaf_visits,
 			std::uint64_t missing_lookup_requests) noexcept;
+		[[nodiscard]] MultiwayExternalCompactPages::ReadEpoch begin_external_read_epoch() const;
+		[[nodiscard]] MultiwayExternalCompactStorage::PinnedBucket pin_external_read_bucket_epoch(
+			const MultiwayExternalRowBinding& row, std::uint32_t bucket,
+			const MultiwayExternalCompactPages::ReadEpoch& epoch,
+			std::int32_t* regret_scratch, std::uint64_t* mass_scratch) const;
+		void regret_matched_strategy_into_epoch(
+			const MultiwayExternalCompactStorage::PinnedBucket& bucket,
+			Probability* output, std::size_t output_size) const;
+		void actions_below_regret_epoch(
+			const MultiwayExternalCompactStorage::PinnedBucket& bucket,
+			double threshold, bool* output, std::size_t output_size) const;
+		void unpin_external_read_bucket_epoch(
+			MultiwayExternalCompactStorage::PinnedBucket& bucket) const noexcept;
 		void regret_matched_strategy_into_epoch(
 			MultiwayInfosetId infoset,
 			std::uint32_t bucket,

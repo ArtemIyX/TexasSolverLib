@@ -2,6 +2,173 @@
 
 namespace texas::solver::multiway
 {
+	MultiwayExternalCompactPages::ReadEpoch::ReadEpoch(ReadEpoch&& other) noexcept
+		: owner_(other.owner_)
+	{
+		other.owner_ = nullptr;
+	}
+
+	MultiwayExternalCompactPages::ReadEpoch& MultiwayExternalCompactPages::ReadEpoch::operator=(ReadEpoch&& other) noexcept
+	{
+		if (this != &other)
+		{
+			reset();
+			owner_ = other.owner_;
+			other.owner_ = nullptr;
+		}
+		return *this;
+	}
+
+	MultiwayExternalCompactPages::ReadEpoch::~ReadEpoch()
+	{
+		reset();
+	}
+
+	void MultiwayExternalCompactPages::ReadEpoch::reset() noexcept
+	{
+		if (owner_ != nullptr)
+		{
+			owner_->release_read_epoch();
+			owner_ = nullptr;
+		}
+	}
+
+	MultiwayExternalCompactPages::MutationGuard::MutationGuard(MutationGuard&& other) noexcept
+		: owner_(other.owner_)
+	{
+		other.owner_ = nullptr;
+	}
+
+	MultiwayExternalCompactPages::MutationGuard& MultiwayExternalCompactPages::MutationGuard::operator=(MutationGuard&& other) noexcept
+	{
+		if (this != &other)
+		{
+			reset();
+			owner_ = other.owner_;
+			other.owner_ = nullptr;
+		}
+		return *this;
+	}
+
+	MultiwayExternalCompactPages::MutationGuard::~MutationGuard()
+	{
+		reset();
+	}
+
+	void MultiwayExternalCompactPages::MutationGuard::reset() noexcept
+	{
+		if (owner_ != nullptr)
+		{
+			owner_->release_mutation_guard();
+			owner_ = nullptr;
+		}
+	}
+
+	MultiwayExternalCompactPages::ReadEpoch MultiwayExternalCompactPages::begin_read_epoch()
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (read_epoch_admission_closed_ || batch_open_ || active_mutation_guards_ != 0U)
+			throw std::logic_error("external compact page read epochs are closed during aggregate mutation");
+		for (const auto& page : pages_)
+			if (page.pin_count != 0U)
+				throw std::logic_error("external compact page read epoch requires all mutable pins released");
+		if (active_read_epochs_ == std::numeric_limits<std::size_t>::max())
+			throw std::overflow_error("external compact page read epoch count overflows");
+		++active_read_epochs_;
+		return ReadEpoch(this);
+	}
+
+	MultiwayExternalCompactPages::MutationGuard MultiwayExternalCompactPages::begin_mutation_guard()
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact read epochs must be released before row/page mutation");
+		const auto current_thread = std::this_thread::get_id();
+		if (read_epoch_admission_closed_ && read_epoch_admission_owner_ != current_thread)
+			throw std::logic_error("external compact aggregate mutation is owned by another thread");
+		if (active_mutation_guards_ != 0U && mutation_guard_owner_ != current_thread)
+			throw std::logic_error("external compact row/page mutation is already in progress");
+		if (active_mutation_guards_ == std::numeric_limits<std::size_t>::max())
+			throw std::overflow_error("external compact mutation guard count overflows");
+		mutation_guard_owner_ = current_thread;
+		++active_mutation_guards_;
+		return MutationGuard(this);
+	}
+
+	void MultiwayExternalCompactPages::close_read_epoch_admission()
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto current_thread = std::this_thread::get_id();
+		if (read_epoch_admission_closed_ && read_epoch_admission_owner_ != current_thread)
+			throw std::logic_error("external compact read admission is owned by another thread");
+		if (active_read_epochs_ != 0U || active_mutation_guards_ != 0U)
+			throw std::logic_error("external compact read or mutation guards must be released before aggregate mutation");
+		read_epoch_admission_closed_ = true;
+		read_epoch_admission_owner_ = current_thread;
+		read_epoch_admission_open_pending_ = false;
+	}
+
+	void MultiwayExternalCompactPages::open_read_epoch_admission()
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto current_thread = std::this_thread::get_id();
+		if ((read_epoch_admission_closed_ && read_epoch_admission_owner_ != current_thread) ||
+			(active_mutation_guards_ != 0U && mutation_guard_owner_ != current_thread))
+			throw std::logic_error("external compact read admission is owned by another thread");
+		if (!read_epoch_admission_closed_)
+			return;
+		if (active_mutation_guards_ != 0U)
+		{
+			read_epoch_admission_open_pending_ = true;
+			return;
+		}
+		read_epoch_admission_closed_ = false;
+		read_epoch_admission_open_pending_ = false;
+		read_epoch_admission_owner_ = {};
+	}
+
+	void MultiwayExternalCompactPages::release_read_epoch() noexcept
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (active_read_epochs_ != 0U)
+			--active_read_epochs_;
+	}
+
+	void MultiwayExternalCompactPages::release_mutation_guard() noexcept
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (active_mutation_guards_ != 0U)
+		{
+			--active_mutation_guards_;
+			if (active_mutation_guards_ == 0U)
+			{
+				if (read_epoch_admission_open_pending_ && read_epoch_admission_closed_)
+				{
+					read_epoch_admission_closed_ = false;
+					read_epoch_admission_open_pending_ = false;
+					read_epoch_admission_owner_ = {};
+				}
+				mutation_guard_owner_ = {};
+			}
+		}
+	}
+
+	void MultiwayExternalCompactPages::reject_foreign_mutation_owner() const
+	{
+		const auto current_thread = std::this_thread::get_id();
+		if (read_epoch_admission_closed_ && read_epoch_admission_owner_ != current_thread)
+			throw std::logic_error("external compact aggregate mutation is owned by another thread");
+		if (active_mutation_guards_ != 0U && mutation_guard_owner_ != current_thread)
+			throw std::logic_error("external compact page mutation is owned by another thread");
+	}
+
+	void MultiwayExternalCompactPages::require_no_read_epochs() const
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before mutation");
+	}
+
 	std::size_t MultiwayExternalCompactPages::page_payload_size() const noexcept
 	{
 		return kPageRecordHeaderBytes + MULTIWAY_MAX_ABSTRACTED_ACTIONS * static_cast<std::size_t>(page_width_) * 12U + kPageRecordChecksumBytes;
@@ -83,6 +250,28 @@ namespace texas::solver::multiway
 			return page.valid && page.page_id == page_id ? &page : nullptr;
 		}
 		for (auto& page : pages_)
+			if (page.valid && page.page_id == page_id)
+				return &page;
+		return nullptr;
+	}
+
+	const MultiwayExternalCompactPages::Page* MultiwayExternalCompactPages::find_readonly(
+		std::uint64_t page_id) const noexcept
+	{
+		if (!page_lookup_slots_.empty())
+		{
+			if (page_id >= page_lookup_slots_.size())
+				return nullptr;
+			const auto encoded_slot = page_lookup_slots_[static_cast<std::size_t>(page_id)];
+			if (encoded_slot == 0U)
+				return nullptr;
+			const auto slot = static_cast<std::size_t>(encoded_slot - 1U);
+			if (slot >= pages_.size())
+				return nullptr;
+			const auto& page = pages_[slot];
+			return page.valid && page.page_id == page_id ? &page : nullptr;
+		}
+		for (const auto& page : pages_)
 			if (page.valid && page.page_id == page_id)
 				return &page;
 		return nullptr;
@@ -181,6 +370,10 @@ namespace texas::solver::multiway
 		std::uint64_t merge_fingerprint)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U ||
+			(active_mutation_guards_ != 0U && mutation_guard_owner_ != std::this_thread::get_id()))
+			throw std::logic_error("external compact read or mutation guards must be released before batch mutation");
 		if (batch_open_ || batch_number == 0U)
 			throw std::logic_error("external compact page batch state is invalid");
 		for (const auto& page : pages_)
@@ -203,6 +396,9 @@ namespace texas::solver::multiway
 		std::uint64_t page_id)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("mutable external page pins are unavailable during a read epoch");
 		if (page_id == 0U)
 			throw std::invalid_argument("external compact page id is invalid");
 		validate_page_id(page_id);
@@ -253,6 +449,9 @@ namespace texas::solver::multiway
 		std::uint32_t page_index, std::uint32_t bucket_count, std::uint8_t action_count)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("mutable external page pins are unavailable during a read epoch");
 		if (page_id == 0U || state.value == 0U || seat < 0 || seat >= 6 || bucket_count == 0U || bucket_count > page_width_ || action_count == 0U || action_count > MULTIWAY_MAX_ABSTRACTED_ACTIONS)
 			throw std::invalid_argument("external compact page lookup identity or shape is invalid");
 		validate_page_id(page_id);
@@ -319,6 +518,9 @@ namespace texas::solver::multiway
 		MultiwayExternalPageProfile* profile)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("mutable external page pins are unavailable during a read epoch");
 		if (page_id == 0U || state.value == 0U || seat < 0 || seat >= 6 || bucket_count == 0U || bucket_count > page_width_ || action_count == 0U || action_count > MULTIWAY_MAX_ABSTRACTED_ACTIONS)
 			throw std::invalid_argument("external compact page lookup identity or shape is invalid");
 		validate_page_id(page_id);
@@ -423,9 +625,74 @@ namespace texas::solver::multiway
 			action_count, page_width_ };
 	}
 
+	MultiwayExternalCompactPages::PageView MultiwayExternalCompactPages::pin_read(
+		std::uint64_t page_id, MultiwayPublicStateId state, std::int32_t seat,
+		std::uint32_t page_index, std::uint32_t bucket_count, std::uint8_t action_count,
+		std::uint32_t local_bucket, const ReadEpoch& epoch, std::int32_t* regret_scratch,
+		std::uint64_t* mass_scratch)
+	{
+		if (epoch.owner_ != this)
+			throw std::logic_error("external compact read bucket requires its active epoch lease");
+		if (page_id == 0U || state.value == 0U || seat < 0 || seat >= 6 || bucket_count == 0U ||
+			bucket_count > page_width_ || local_bucket >= bucket_count || action_count == 0U ||
+			action_count > MULTIWAY_MAX_ABSTRACTED_ACTIONS || regret_scratch == nullptr || mass_scratch == nullptr)
+			throw std::invalid_argument("external compact read page identity or scratch is invalid");
+		validate_page_id(page_id);
+		if (const auto* cached = find_readonly(page_id))
+		{
+			if (cached->state_id != state.value || cached->seat != seat || cached->page_index != page_index ||
+				cached->bucket_count != bucket_count || cached->action_count != action_count)
+				throw std::invalid_argument("external compact page identity disagrees with row metadata");
+			return { page_id, const_cast<std::int32_t*>(cached->regrets.data()),
+				const_cast<std::uint64_t*>(cached->strategy_masses.data()), bucket_count,
+				action_count, page_width_ };
+		}
+		// Nonresident epoch reads serialize only the fixed lookup scratch and do not
+		// install or otherwise mutate the cache pool.
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto found = store_->lookup(page_id, lookup_scratch_);
+		if (!found)
+		{
+			std::fill(regret_scratch, regret_scratch + action_count, 0);
+			std::fill(mass_scratch, mass_scratch + action_count, 0U);
+			return { page_id, regret_scratch, mass_scratch, bucket_count, action_count, 1U };
+		}
+		const auto* bytes = lookup_scratch_.data();
+		if (read_u32(bytes) != kPageRecordMagic || read_u32(bytes + 4U) != kPageRecordSchema)
+			throw std::invalid_argument("external compact page schema is invalid");
+		auto hash = kHashOffset;
+		for (std::size_t index = 0U; index + kPageRecordChecksumBytes < page_payload_size(); ++index)
+			texas::core::fingerprint::append_u8(hash, bytes[index]);
+		if (texas::core::fingerprint::finish(hash) != read_u64(bytes + page_payload_size() - kPageRecordChecksumBytes))
+			throw std::invalid_argument("external compact page checksum is invalid");
+		std::size_t cursor = 8U;
+		const auto stored_page_id = read_u64(bytes + cursor); cursor += 8U;
+		const auto stored_state_id = read_u64(bytes + cursor); cursor += 8U;
+		const auto stored_seat = read_i32(bytes + cursor); cursor += 4U;
+		const auto stored_page_index = read_u32(bytes + cursor); cursor += 4U;
+		const auto stored_bucket_count = read_u32(bytes + cursor); cursor += 4U;
+		const auto stored_action_count = bytes[cursor++];
+		if (bytes[cursor] != 0U || bytes[cursor + 1U] != 0U || bytes[cursor + 2U] != 0U ||
+			stored_page_id != page_id || stored_state_id != state.value || stored_seat != seat ||
+			stored_page_index != page_index || stored_bucket_count != bucket_count || stored_action_count != action_count)
+			throw std::invalid_argument("external compact page identity disagrees with requested row");
+		const auto regret_base = cursor + 3U;
+		const auto mass_base = regret_base + MULTIWAY_MAX_ABSTRACTED_ACTIONS * static_cast<std::size_t>(page_width_) * sizeof(std::int32_t);
+		for (std::size_t action = 0U; action < action_count; ++action)
+		{
+			const auto cell = action * static_cast<std::size_t>(page_width_) + local_bucket;
+			regret_scratch[action] = read_i32(bytes + regret_base + cell * sizeof(std::int32_t));
+			mass_scratch[action] = read_u64(bytes + mass_base + cell * sizeof(std::uint64_t));
+		}
+		return { page_id, regret_scratch, mass_scratch, bucket_count, action_count, 1U };
+	}
+
 	void MultiwayExternalCompactPages::unpin(std::uint64_t page_id)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("mutable external page pins are unavailable during a read epoch");
 		auto* page = find(page_id);
 		if (page == nullptr || page->pin_count == 0U)
 			throw std::invalid_argument("external compact page is not pinned");
@@ -435,6 +702,9 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactPages::mark_dirty(std::uint64_t page_id)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before mutation");
 		if (!batch_open_)
 			throw std::logic_error("external compact page mutation requires an open batch");
 		auto* page = find(page_id);
@@ -458,6 +728,9 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactPages::commit_batch()
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before publication");
 		if (!batch_open_)
 			throw std::logic_error("external compact page batch is not open");
 		auto dirty = collect_dirty_pages();
@@ -538,6 +811,9 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactPages::set_merge_fingerprint(std::uint64_t merge_fingerprint)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before mutation");
 		if (!batch_open_ || merge_fingerprint == 0U)
 			throw std::invalid_argument("external compact page merge fingerprint is invalid");
 		merge_fingerprint_ = merge_fingerprint;
@@ -546,6 +822,9 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactPages::abort_batch()
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		reject_foreign_mutation_owner();
+		if (active_read_epochs_ != 0U)
+			throw std::logic_error("external compact page read epochs must be released before restore");
 		if (!batch_open_)
 			return;
 		for (auto& page : pages_)

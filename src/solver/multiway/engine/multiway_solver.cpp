@@ -1160,6 +1160,62 @@ namespace texas::solver::multiway
 		diagnostics_.missing_lookup_requests += missing_lookup_requests;
 	}
 
+	MultiwayExternalCompactPages::ReadEpoch MultiwaySolverCoordinator::begin_external_read_epoch() const
+	{
+		return external_storage_ == nullptr
+			? MultiwayExternalCompactPages::ReadEpoch{}
+			: external_storage_->compact_storage().begin_read_epoch();
+	}
+
+	MultiwayExternalCompactStorage::PinnedBucket MultiwaySolverCoordinator::pin_external_read_bucket_epoch(
+		const MultiwayExternalRowBinding& row, std::uint32_t bucket,
+	const MultiwayExternalCompactPages::ReadEpoch& epoch,
+		std::int32_t* regret_scratch, std::uint64_t* mass_scratch) const
+	{
+		if (external_storage_ == nullptr)
+			throw std::logic_error("external row binding used with non-external storage");
+		return external_storage_->compact_storage().pin_read_bucket(
+			row, bucket, epoch, regret_scratch, mass_scratch);
+	}
+
+	void MultiwaySolverCoordinator::regret_matched_strategy_into_epoch(
+		const MultiwayExternalCompactStorage::PinnedBucket& bucket,
+		Probability* output, std::size_t output_size) const
+	{
+		if (external_storage_ == nullptr)
+			throw std::logic_error("external page view used with non-external storage");
+		external_storage_->compact_storage().regret_matched_strategy_into(bucket, output, output_size);
+	}
+
+	void MultiwaySolverCoordinator::actions_below_regret_epoch(
+		const MultiwayExternalCompactStorage::PinnedBucket& bucket,
+		double threshold, bool* output, std::size_t output_size) const
+	{
+		if (external_storage_ == nullptr || output == nullptr || output_size == 0U ||
+			output_size > MULTIWAY_MAX_ABSTRACTED_ACTIONS || output_size != bucket.page.action_count)
+			throw std::invalid_argument("multiway external regret view output is invalid");
+		for (std::size_t action = 0U; action < output_size; ++action)
+			output[action] = external_storage_->compact_storage().action_below_regret(
+				bucket, static_cast<std::uint8_t>(action), threshold);
+	}
+
+	void MultiwaySolverCoordinator::unpin_external_read_bucket_epoch(
+		MultiwayExternalCompactStorage::PinnedBucket& bucket) const noexcept
+	{
+		if (external_storage_ != nullptr && bucket.owner != nullptr)
+		{
+			try
+			{
+				external_storage_->compact_storage().unpin_bucket(bucket);
+			}
+			catch (...)
+			{
+				bucket.owner = nullptr;
+				bucket.page = {};
+			}
+		}
+	}
+
 	void MultiwaySolverCoordinator::regret_matched_strategy_into_epoch(
 		MultiwayInfosetId infoset,
 		std::uint32_t bucket,

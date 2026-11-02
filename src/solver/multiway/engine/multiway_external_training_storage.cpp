@@ -62,9 +62,18 @@ namespace texas::solver::multiway
 	{
 		if (batch_number_ != 0U || batch_number == 0U)
 			throw std::logic_error("external training storage batch state is invalid");
+		compact_->close_read_epoch_admission();
 		batch_base_generations_ = { catalog_->generation(), compact_->row_generation(), compact_->page_generation() };
-		transaction_.begin_batch(batch_number, 0U);
-		batch_number_ = batch_number;
+		try
+		{
+			transaction_.begin_batch(batch_number, 0U);
+			batch_number_ = batch_number;
+		}
+		catch (...)
+		{
+			compact_->open_read_epoch_admission();
+			throw;
+		}
 	}
 
 	void MultiwayExternalTrainingStorage::initialize_root(
@@ -154,6 +163,7 @@ namespace texas::solver::multiway
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.compact_components");
 		if (batch_number_ == 0U || page_batch_open_)
 			throw std::logic_error("external training compaction requires a clean pre-page batch boundary");
+		compact_->close_read_epoch_admission();
 		if (catalog_config_.disk_amplification_limit != 0U)
 		{
 			{
@@ -181,6 +191,8 @@ namespace texas::solver::multiway
 		const auto commit_started = std::chrono::steady_clock::now();
 		if (batch_number_ == 0U || !page_batch_open_ || merge_fingerprint == 0U)
 			throw std::logic_error("external training batch is not ready to commit");
+		compact_->close_read_epoch_admission();
+		compact_->require_read_epochs_released();
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.commit_rows_pages");
 			compact_->set_merge_fingerprint(merge_fingerprint);
@@ -229,6 +241,7 @@ namespace texas::solver::multiway
 		next.content_hash = content_hash();
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.publish_generation");
+			compact_->require_read_epochs_released();
 			transaction_.commit_batch(next);
 		}
 		compact_->publish_staged_row_directory();
@@ -238,10 +251,19 @@ namespace texas::solver::multiway
 		page_batch_open_ = false;
 		if (catalog_config_.disk_amplification_limit != 0U)
 		{
-			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.reclaim_orphans");
-			catalog_->reclaim_orphans();
-			compact_->reclaim_orphans();
+			try
+			{
+				TEXASSOLVER_TRACY_ZONE_SCOPED("mw.external.storage.reclaim_orphans");
+				catalog_->reclaim_orphans();
+				compact_->reclaim_orphans();
+			}
+			catch (...)
+			{
+				compact_->open_read_epoch_admission();
+				throw;
+			}
 		}
+		compact_->open_read_epoch_admission();
 	}
 
 	std::uint64_t MultiwayExternalTrainingStorage::content_hash() const
@@ -279,13 +301,25 @@ namespace texas::solver::multiway
 	{
 		if (batch_number_ == 0U)
 			return;
-		if (compact_ != nullptr)
-			compact_->abort_batch();
-		catalog_.reset();
-		compact_.reset();
-		transaction_.abort_batch();
-		batch_number_ = 0U;
-		page_batch_open_ = false;
-		open_components();
+		try
+		{
+			if (compact_ != nullptr)
+			{
+				compact_->close_read_epoch_admission();
+				compact_->require_read_epochs_released();
+				compact_->abort_batch();
+			}
+			catalog_.reset();
+			compact_.reset();
+			transaction_.abort_batch();
+			batch_number_ = 0U;
+			page_batch_open_ = false;
+			open_components();
+			compact_->open_read_epoch_admission();
+		}
+		catch (...)
+		{
+			throw;
+		}
 	}
 } // namespace texas::solver::multiway

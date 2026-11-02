@@ -19,6 +19,7 @@ namespace texas::solver::multiway
 	void MultiwayExternalCompactStorage::admit_rows(std::uint64_t batch_number,
 		std::uint64_t merge_fingerprint, const std::vector<MultiwaySparseRowShape>& rows)
 	{
+		auto mutation_guard = pages_.begin_mutation_guard();
 		rows_.append_batch(batch_number, merge_fingerprint, rows, next_page_id_);
 	}
 
@@ -27,6 +28,7 @@ namespace texas::solver::multiway
 	{
 		if (batch_number == 0U)
 			throw std::invalid_argument("external compact page batch number is zero");
+		auto mutation_guard = pages_.begin_mutation_guard();
 		page_batch_number_ = std::max(batch_number, pages_.next_batch_number());
 		page_batch_fingerprint_ = merge_fingerprint;
 		pages_.begin_batch(page_batch_number_, page_batch_fingerprint_);
@@ -34,6 +36,7 @@ namespace texas::solver::multiway
 
 	void MultiwayExternalCompactStorage::flush_page_batch_and_continue()
 	{
+		auto mutation_guard = pages_.begin_mutation_guard();
 		if (page_batch_fingerprint_ == 0U)
 		{
 			auto hash = kHashOffset;
@@ -110,12 +113,14 @@ namespace texas::solver::multiway
 	}
 
 	MultiwayExternalCompactStorage::PinnedBucket::PinnedBucket(PinnedBucket&& other) noexcept
-		: owner(other.owner), page(other.page), local_bucket(other.local_bucket), writable(other.writable)
+		: owner(other.owner), page(other.page), local_bucket(other.local_bucket), writable(other.writable),
+		  cache_pinned(other.cache_pinned)
 	{
 		other.owner = nullptr;
 		other.page = {};
 		other.local_bucket = 0U;
 		other.writable = false;
+		other.cache_pinned = false;
 	}
 
 	MultiwayExternalCompactStorage::PinnedBucket MultiwayExternalCompactStorage::pin_bucket(
@@ -142,6 +147,25 @@ namespace texas::solver::multiway
 				throw;
 			}
 		}
+		return result;
+	}
+
+	MultiwayExternalCompactStorage::PinnedBucket MultiwayExternalCompactStorage::pin_read_bucket(
+		const MultiwayExternalRowBinding& binding, std::uint32_t bucket,
+		const MultiwayExternalCompactPages::ReadEpoch& epoch,
+		std::int32_t* regret_scratch, std::uint64_t* mass_scratch) const
+	{
+		MultiwayExternalRowPage row_page{};
+		if (!rows_.locate_bucket(binding, bucket, row_page))
+			throw std::out_of_range("external compact row or bucket is unavailable");
+		PinnedBucket result;
+		result.owner = this;
+		result.writable = false;
+		result.page = pages_.pin_read(row_page.page_id, { binding.state_id_ }, binding.seat_,
+			row_page.page_index, row_page.bucket_count, row_page.action_count,
+			bucket % page_width_, epoch, regret_scratch, mass_scratch);
+		result.cache_pinned = false;
+		result.local_bucket = result.page.regrets == regret_scratch ? 0U : bucket % page_width_;
 		return result;
 	}
 
@@ -244,11 +268,13 @@ namespace texas::solver::multiway
 	{
 		if (bucket.owner != this || bucket.page.page_id == 0U)
 			throw std::invalid_argument("external compact pinned bucket is invalid");
-		pages_.unpin(bucket.page.page_id);
+		if (bucket.cache_pinned)
+			pages_.unpin(bucket.page.page_id);
 		bucket.owner = nullptr;
 		bucket.page = {};
 		bucket.local_bucket = 0U;
 		bucket.writable = false;
+		bucket.cache_pinned = false;
 	}
 
 	void MultiwayExternalCompactStorage::apply_delta(const MultiwayExternalRowBinding& binding,
@@ -271,6 +297,7 @@ namespace texas::solver::multiway
 	{
 		if (!std::isfinite(factor) || factor <= 0.0 || factor > 1.0)
 			throw std::invalid_argument("external compact regret discount must be finite and in (0, 1]");
+		auto mutation_guard = pages_.begin_mutation_guard();
 		(void)transform_external_regrets(pages_, next_page_id_, [factor](std::int32_t& regret) {
 			const auto before = regret;
 			regret = static_cast<std::int32_t>(std::clamp<long long>(
@@ -290,6 +317,7 @@ namespace texas::solver::multiway
 			MultiwayCompactStorage::kRegretMin, MultiwayCompactStorage::kRegretMax);
 		const auto threshold_value = std::clamp<long long>(std::llround(threshold * 1024.0),
 			MultiwayCompactStorage::kRegretMin, MultiwayCompactStorage::kRegretMax);
+		auto mutation_guard = pages_.begin_mutation_guard();
 		return transform_external_regrets(pages_, next_page_id_, [=](std::int32_t& regret) {
 			regret = static_cast<std::int32_t>(std::clamp<long long>(
 				std::llround(static_cast<double>(regret) * factor),
@@ -311,6 +339,7 @@ namespace texas::solver::multiway
 			MultiwayCompactStorage::kRegretMin, MultiwayCompactStorage::kRegretMax);
 		const auto threshold_value = std::clamp<long long>(std::llround(threshold * 1024.0),
 			MultiwayCompactStorage::kRegretMin, MultiwayCompactStorage::kRegretMax);
+		auto mutation_guard = pages_.begin_mutation_guard();
 		return transform_external_regrets(pages_, next_page_id_, [=](std::int32_t& regret) {
 			if (regret < threshold_value)
 			{
@@ -393,16 +422,19 @@ namespace texas::solver::multiway
 
 	void MultiwayExternalCompactStorage::commit_batch()
 	{
+		pages_.require_no_read_epochs();
 		pages_.commit_batch();
 	}
 
 	void MultiwayExternalCompactStorage::set_merge_fingerprint(std::uint64_t merge_fingerprint)
 	{
+		pages_.require_no_read_epochs();
 		pages_.set_merge_fingerprint(merge_fingerprint);
 	}
 
 	void MultiwayExternalCompactStorage::abort_batch()
 	{
+		pages_.require_no_read_epochs();
 		pages_.abort_batch();
 	}
 

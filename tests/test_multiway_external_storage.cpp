@@ -17,6 +17,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -3287,6 +3288,217 @@ TEST_CASE(multiway_external_page_cache_does_not_evict_pinned_or_dirty_pages)
 	EXPECT_THROW(cache.pin(cache.page_capacity() + 1U), std::length_error);
 	cache.abort_batch();
 	EXPECT_EQ(cache.pin(cache.page_capacity() + 1U).key, cache.page_capacity() + 1U);
+}
+
+TEST_CASE(multiway_external_read_epoch_reuses_verified_bucket_view_and_blocks_mutation)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto page_config = config(directory.path() / "pages");
+	page_config.maximum_wal_bytes = 65536U;
+	page_config.segment_target_bytes = 65536U;
+	auto row_config = config(directory.path() / "rows");
+	row_config.maximum_wal_bytes = 65536U;
+	row_config.segment_target_bytes = 65536U;
+	const MultiwaySparseRowShape shape{ { { 42U }, 3 }, 17U, 3U };
+	std::vector<MultiwaySparseRowShape> row_shapes{ shape };
+	for (std::uint64_t state_id = 100U; state_id < 180U; ++state_id)
+		row_shapes.push_back({ { { state_id }, 3 }, 17U, 3U });
+	MultiwayCompactStorage reference(1U, 51U, 16U);
+	reference.admit_row(shape);
+	MultiwayExternalCompactStorage external(row_config, page_config, 16U, 16000U);
+	external.admit_rows(1U, 0xabcU, row_shapes);
+	MultiwayExternalRowBinding binding{};
+	EXPECT_TRUE(external.lookup_row(shape.infoset, binding));
+	external.begin_batch(1U, 0xabcU);
+	for (std::uint32_t bucket : { 0U, 16U })
+	{
+		for (std::uint8_t action = 0U; action < shape.action_count; ++action)
+		{
+			const auto regret = static_cast<double>((bucket + 1U) * (action + 2U));
+			external.apply_delta(binding, bucket, action, regret, regret + 3.0);
+			reference.apply_delta(shape.infoset, bucket, action, regret, regret + 3.0);
+		}
+	}
+	external.commit_batch();
+	EXPECT_THROW(([&]() {
+		auto failed_epoch = external.begin_read_epoch();
+		throw std::runtime_error("cancel read epoch scope");
+	}()), std::runtime_error);
+	for (std::size_t index = 1U; index < row_shapes.size(); ++index)
+	{
+		MultiwayExternalRowBinding spare_binding{};
+		EXPECT_TRUE(external.lookup_row(row_shapes[index].infoset, spare_binding));
+		auto spare_page = external.pin_bucket(spare_binding, 0U, false);
+		external.unpin_bucket(spare_page);
+	}
+	auto resident_page = external.pin_bucket(binding, 0U, false);
+	external.unpin_bucket(resident_page);
+
+	auto first_epoch = external.begin_read_epoch();
+	auto second_epoch = external.begin_read_epoch();
+	EXPECT_THROW(external.pin_bucket(binding, 0U, false), std::logic_error);
+	EXPECT_THROW(external.admit_rows(2U, 0xdefU, { shape }), std::logic_error);
+	EXPECT_THROW(external.compact(), std::logic_error);
+	std::array<std::int32_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> first_regret_scratch{};
+	std::array<std::uint64_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> first_mass_scratch{};
+	std::array<std::int32_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> regret_scratch{};
+	std::array<std::uint64_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> mass_scratch{};
+	auto first_page = external.pin_read_bucket(binding, 0U,
+		first_epoch, first_regret_scratch.data(), first_mass_scratch.data());
+	auto second_page = external.pin_read_bucket(binding, 16U,
+		second_epoch, regret_scratch.data(), mass_scratch.data());
+	EXPECT_TRUE(first_page.page.regrets != first_regret_scratch.data());
+	EXPECT_TRUE(second_page.page.regrets == regret_scratch.data());
+	std::array<double, 3U> expected_strategy{};
+	std::array<double, 3U> actual_strategy{};
+	std::array<bool, 3U> expected_below{};
+	std::array<bool, 3U> actual_below{};
+	reference.regret_matched_strategy_into(shape.infoset, 16U,
+		expected_strategy.data(), expected_strategy.size());
+	external.regret_matched_strategy_into(second_page,
+		actual_strategy.data(), actual_strategy.size());
+	for (std::size_t action = 0U; action < expected_strategy.size(); ++action)
+	{
+		EXPECT_EQ(actual_strategy[action], expected_strategy[action]);
+		expected_below[action] = reference.action_below_regret(
+			shape.infoset, 16U, static_cast<std::uint8_t>(action), 2.0);
+		actual_below[action] = external.action_below_regret(
+			second_page, static_cast<std::uint8_t>(action), 2.0);
+		EXPECT_EQ(actual_below[action], expected_below[action]);
+	}
+	std::array<double, 3U> first_expected_strategy{};
+	std::array<double, 3U> first_actual_strategy{};
+	reference.regret_matched_strategy_into(shape.infoset, 0U,
+		first_expected_strategy.data(), first_expected_strategy.size());
+	external.regret_matched_strategy_into(first_page,
+		first_actual_strategy.data(), first_actual_strategy.size());
+	for (std::size_t action = 0U; action < first_expected_strategy.size(); ++action)
+		EXPECT_EQ(first_actual_strategy[action], first_expected_strategy[action]);
+	external.unpin_bucket(second_page);
+	external.unpin_bucket(first_page);
+	EXPECT_THROW(external.begin_batch(2U, 0xdefU), std::logic_error);
+	first_epoch.reset();
+	EXPECT_THROW(external.begin_batch(2U, 0xdefU), std::logic_error);
+	second_epoch.reset();
+	external.begin_batch(2U, 0xdefU);
+	external.apply_delta(binding, 0U, 0U, 1000.0, 2000.0);
+	external.abort_batch();
+	std::array<double, 3U> after_abort{};
+	std::array<double, 3U> expected_after_abort{};
+	reference.regret_matched_strategy_into(shape.infoset, 0U,
+		expected_after_abort.data(), expected_after_abort.size());
+	external.regret_matched_strategy_into(shape.infoset, 0U,
+		after_abort.data(), after_abort.size());
+	for (std::size_t action = 0U; action < after_abort.size(); ++action)
+		EXPECT_EQ(after_abort[action], expected_after_abort[action]);
+	const MultiwaySparseRowShape invalid_shape{ { { 999U }, 3 }, 1U, 0U };
+	EXPECT_THROW(external.admit_rows(2U, 0xdefU, { invalid_shape }), std::invalid_argument);
+	auto after_failed_mutation = external.begin_read_epoch();
+	after_failed_mutation.reset();
+	auto after_abort_epoch = external.begin_read_epoch();
+	after_abort_epoch.reset();
+}
+
+TEST_CASE(multiway_external_read_epoch_fallback_rejects_wrong_page_identity)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto page_config = config(directory.path());
+	page_config.maximum_wal_bytes = 65536U;
+	page_config.segment_target_bytes = 65536U;
+	{
+		MultiwayExternalCompactPages pages(page_config, 16U, 16000U);
+		pages.begin_batch(1U, 0x456U);
+		auto page = pages.pin(1U, { 52U }, 0, 0U, 1U, 2U);
+		pages.mark_dirty(page.page_id);
+		page.regrets[0U] = 9;
+		page.strategy_masses[0U] = 17U;
+		pages.unpin(page.page_id);
+		pages.commit_batch();
+	}
+	MultiwayExternalCompactPages reopened(page_config, 16U, 16000U);
+	auto epoch = reopened.begin_read_epoch();
+	std::array<std::int32_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> regret_scratch{};
+	std::array<std::uint64_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> mass_scratch{};
+	EXPECT_THROW(reopened.pin_read(1U, { 53U }, 0, 0U, 1U, 2U, 0U,
+		epoch, regret_scratch.data(), mass_scratch.data()), std::invalid_argument);
+	EXPECT_THROW(reopened.pin_read(1U, { 52U }, 1, 0U, 1U, 2U, 0U,
+		epoch, regret_scratch.data(), mass_scratch.data()), std::invalid_argument);
+	EXPECT_THROW(reopened.pin_read(1U, { 52U }, 0, 1U, 1U, 2U, 0U,
+		epoch, regret_scratch.data(), mass_scratch.data()), std::invalid_argument);
+	const auto page = reopened.pin_read(1U, { 52U }, 0, 0U, 1U, 2U, 0U,
+		epoch, regret_scratch.data(), mass_scratch.data());
+	EXPECT_EQ(page.regrets[0U], 9);
+	EXPECT_EQ(page.strategy_masses[0U], 17U);
+}
+
+TEST_CASE(multiway_external_read_epoch_fallback_rejects_corrupt_page_checksum)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto page_config = config(directory.path() / "pages");
+	page_config.maximum_wal_bytes = 65536U;
+	page_config.segment_target_bytes = 65536U;
+	{
+		MultiwayExternalCompactPages pages(page_config, 16U, 16000U);
+		pages.begin_batch(1U, 0x789U);
+		auto page = pages.pin(1U, { 54U }, 1, 0U, 1U, 2U);
+		pages.mark_dirty(page.page_id);
+		page.regrets[0U] = -5;
+		pages.unpin(page.page_id);
+		pages.commit_batch();
+	}
+	MultiwayExternalCompactPages reopened(page_config, 16U, 16000U);
+	{
+		std::fstream file(directory.path() / "pages" / "run_1.dat",
+			std::ios::binary | std::ios::in | std::ios::out);
+		EXPECT_TRUE(static_cast<bool>(file));
+		file.seekg(16);
+		char byte = 0;
+		file.read(&byte, 1);
+		EXPECT_TRUE(static_cast<bool>(file));
+		byte ^= 1;
+		file.seekp(16);
+		file.write(&byte, 1);
+		file.close();
+		EXPECT_TRUE(static_cast<bool>(file));
+	}
+	auto epoch = reopened.begin_read_epoch();
+	std::array<std::int32_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> regret_scratch{};
+	std::array<std::uint64_t, MULTIWAY_MAX_ABSTRACTED_ACTIONS> mass_scratch{};
+	EXPECT_THROW(reopened.pin_read(1U, { 54U }, 1, 0U, 1U, 2U, 0U,
+		epoch, regret_scratch.data(), mass_scratch.data()), std::invalid_argument);
+}
+
+TEST_CASE(multiway_external_mutation_guard_preserves_owned_admission_gate)
+{
+	using namespace texas::solver::multiway;
+	TestDirectory directory;
+	auto page_config = config(directory.path());
+	page_config.maximum_wal_bytes = 65536U;
+	page_config.segment_target_bytes = 65536U;
+	MultiwayExternalCompactPages pages(page_config, 16U, 16000U);
+	pages.close_read_epoch_admission();
+	std::atomic<bool> foreign_writer_rejected{ false };
+	std::thread foreign_writer([&pages, &foreign_writer_rejected] {
+		try
+		{
+			auto guard = pages.begin_mutation_guard();
+		}
+		catch (const std::logic_error&)
+		{
+			foreign_writer_rejected.store(true, std::memory_order_relaxed);
+		}
+	});
+	foreign_writer.join();
+	EXPECT_TRUE(foreign_writer_rejected.load(std::memory_order_relaxed));
+	auto owner_guard = pages.begin_mutation_guard();
+	pages.open_read_epoch_admission();
+	EXPECT_THROW(pages.begin_read_epoch(), std::logic_error);
+	owner_guard.reset();
+	auto reopened_epoch = pages.begin_read_epoch();
+	reopened_epoch.reset();
 }
 
 TEST_CASE(multiway_external_record_store_rejects_invalid_batches_without_publication)

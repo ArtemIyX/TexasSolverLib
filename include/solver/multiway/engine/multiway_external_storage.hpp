@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace texas::solver::multiway
@@ -784,12 +785,47 @@ namespace texas::solver::multiway
 	class MultiwayExternalCompactPages
 	{
 	public:
-		/** Pinned mutable cell view; valid only until the page is unpinned. */
+		/** Worker-owned read lease; mutation and batch publication require all leases released. */
+		class ReadEpoch
+		{
+		public:
+			ReadEpoch() = default;
+			ReadEpoch(const ReadEpoch&) = delete;
+			ReadEpoch& operator=(const ReadEpoch&) = delete;
+			ReadEpoch(ReadEpoch&& other) noexcept;
+			ReadEpoch& operator=(ReadEpoch&& other) noexcept;
+			~ReadEpoch();
+			void reset() noexcept;
+			[[nodiscard]] explicit operator bool() const noexcept { return owner_ != nullptr; }
+		private:
+			explicit ReadEpoch(MultiwayExternalCompactPages* owner) noexcept : owner_(owner) {}
+			MultiwayExternalCompactPages* owner_ = nullptr;
+			friend class MultiwayExternalCompactPages;
+		};
+
+		/** Excludes read epochs while a compound row/page mutation is in progress. */
+		class MutationGuard
+		{
+		public:
+			MutationGuard() = default;
+			MutationGuard(const MutationGuard&) = delete;
+			MutationGuard& operator=(const MutationGuard&) = delete;
+			MutationGuard(MutationGuard&& other) noexcept;
+			MutationGuard& operator=(MutationGuard&& other) noexcept;
+			~MutationGuard();
+			void reset() noexcept;
+		private:
+			explicit MutationGuard(MultiwayExternalCompactPages* owner) noexcept : owner_(owner) {}
+			MultiwayExternalCompactPages* owner_ = nullptr;
+			friend class MultiwayExternalCompactPages;
+		};
+
+		/** Cell view; mutable pins last until unpin, read views last only through their read epoch. */
 #pragma pack(push, 8)
 		struct PageView
 		{
-			// Cell pointers remain valid only until the matching unpin. Action stride
-			// is fixed to the configured page width, including the final short page.
+			// Read views require the owning epoch to remain alive. Action stride is
+			// configured page width for cached pages and one for worker-local fallback.
 			std::uint64_t page_id = 0U;
 			std::int32_t* regrets = nullptr;
 			std::uint64_t* strategy_masses = nullptr;
@@ -804,6 +840,11 @@ namespace texas::solver::multiway
 			std::uint32_t page_width, std::uint64_t cache_bytes,
 			std::uint64_t maximum_page_id = 0U);
 		void begin_batch(std::uint64_t batch_number, std::uint64_t merge_fingerprint);
+		[[nodiscard]] ReadEpoch begin_read_epoch();
+		[[nodiscard]] MutationGuard begin_mutation_guard();
+		void close_read_epoch_admission();
+		void open_read_epoch_admission();
+		void require_no_read_epochs() const;
 		[[nodiscard]] std::uint64_t next_batch_number() const;
 		// Returns an empty view for allocated but untouched pages.
 		/** Pins an existing page, returning an empty view for untouched pages. */
@@ -815,6 +856,11 @@ namespace texas::solver::multiway
 		[[nodiscard]] PageView pin_profiled(std::uint64_t page_id, MultiwayPublicStateId state,
 			std::int32_t seat, std::uint32_t page_index, std::uint32_t bucket_count,
 			std::uint8_t action_count, MultiwayExternalPageProfile* profile);
+		/** Pins a page, or copies one verified bucket into bounded worker-local scratch when full. */
+		[[nodiscard]] PageView pin_read(std::uint64_t page_id, MultiwayPublicStateId state,
+			std::int32_t seat, std::uint32_t page_index, std::uint32_t bucket_count,
+			std::uint8_t action_count, std::uint32_t local_bucket, const ReadEpoch& epoch,
+			std::int32_t* regret_scratch, std::uint64_t* mass_scratch);
 		void unpin(std::uint64_t page_id);
 		void mark_dirty(std::uint64_t page_id);
 		[[nodiscard]] bool batch_full() const;
@@ -857,10 +903,14 @@ namespace texas::solver::multiway
 		};
 #pragma pack(pop)
 		[[nodiscard]] Page* find(std::uint64_t page_id) noexcept;
+		[[nodiscard]] const Page* find_readonly(std::uint64_t page_id) const noexcept;
 		void validate_page_id(std::uint64_t page_id) const;
 		void cache_page(Page& page, std::size_t slot);
 		void forget_cached_page(Page& page, std::size_t slot) noexcept;
 		[[nodiscard]] std::size_t page_payload_size() const noexcept;
+		void release_read_epoch() noexcept;
+		void release_mutation_guard() noexcept;
+		void reject_foreign_mutation_owner() const;
 		void decode_page(const std::uint8_t* bytes, Page& page) const;
 		void encode_page(const Page& page, std::vector<std::uint8_t>& bytes) const;
 		[[nodiscard]] std::vector<Page*> collect_dirty_pages();
@@ -883,7 +933,14 @@ namespace texas::solver::multiway
 		std::uint64_t page_cache_evictions_ = 0U;
 		std::size_t dirty_count_ = 0U;
 		bool batch_open_ = false;
+		bool read_epoch_admission_closed_ = false;
+		bool read_epoch_admission_open_pending_ = false;
+		std::thread::id read_epoch_admission_owner_{};
+		std::size_t active_read_epochs_ = 0U;
+		std::size_t active_mutation_guards_ = 0U;
+		std::thread::id mutation_guard_owner_{};
 		mutable std::mutex mutex_;
+		friend class ReadEpoch;
 	};
 
 	// Fixed-point row/page adapter. The caller owns the aggregate transaction and
@@ -906,6 +963,7 @@ namespace texas::solver::multiway
 			MultiwayExternalCompactPages::PageView page{};
 			std::uint32_t local_bucket = 0U;
 			bool writable = false;
+			bool cache_pinned = true;
 		};
 #pragma pack(pop)
 
@@ -918,6 +976,13 @@ namespace texas::solver::multiway
 			bool defer_directory_publication = false);
 		void admit_rows(std::uint64_t batch_number, std::uint64_t merge_fingerprint,
 			const std::vector<MultiwaySparseRowShape>& rows);
+		[[nodiscard]] MultiwayExternalCompactPages::ReadEpoch begin_read_epoch() const
+		{
+			return pages_.begin_read_epoch();
+		}
+		void require_read_epochs_released() const { pages_.require_no_read_epochs(); }
+		void close_read_epoch_admission() { pages_.close_read_epoch_admission(); }
+		void open_read_epoch_admission() { pages_.open_read_epoch_admission(); }
 		void begin_batch(std::uint64_t batch_number, std::uint64_t merge_fingerprint);
 		void flush_page_batch_and_continue();
 		void flush_page_batch_if_full();
@@ -936,6 +1001,10 @@ namespace texas::solver::multiway
 			std::uint32_t bucket, bool writable) const;
 		[[nodiscard]] PinnedBucket pin_bucket_profiled(const MultiwayExternalRowBinding& row,
 			std::uint32_t bucket, bool writable, MultiwayExternalPageProfile* profile) const;
+		[[nodiscard]] PinnedBucket pin_read_bucket(const MultiwayExternalRowBinding& row,
+			std::uint32_t bucket, const MultiwayExternalCompactPages::ReadEpoch& epoch,
+			std::int32_t* regret_scratch,
+			std::uint64_t* mass_scratch) const;
 		void apply_delta(PinnedBucket& bucket, std::uint8_t action,
 			double regret, double strategy_sum);
 		void regret_matched_strategy_into(const PinnedBucket& bucket,
