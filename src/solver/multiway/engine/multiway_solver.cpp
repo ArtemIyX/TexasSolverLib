@@ -608,18 +608,32 @@ namespace texas::solver::multiway
 		{
 			constexpr std::uint64_t kExpandedRowIndexCacheThresholdBytes = 80U * 1024U * 1024U;
 			constexpr std::uint64_t kExpandedRowIndexCacheBytes = 16U * 1024U * 1024U;
+			constexpr std::uint64_t kExpandedResidentDirectoryBudgetBytes = 11U * 1024U * 1024U;
+			constexpr std::uint64_t kExpandedStagedDirectoryBudgetBytes = 3U * 1024U * 1024U;
 			constexpr std::uint64_t kDefaultRowIndexCacheBytes = 512U;
 			const auto& external = request.limits().external_storage;
 			const auto row_index_cache_bytes = external.row_page_cache_bytes >= kExpandedRowIndexCacheThresholdBytes
 				? kExpandedRowIndexCacheBytes
 				: kDefaultRowIndexCacheBytes;
+			const auto resident_directory_budget_bytes = row_index_cache_bytes == kExpandedRowIndexCacheBytes
+				? kExpandedResidentDirectoryBudgetBytes
+				: 0U;
+			const auto staged_directory_budget_bytes = row_index_cache_bytes == kExpandedRowIndexCacheBytes
+				? kExpandedStagedDirectoryBudgetBytes
+				: 0U;
+			const auto directory_capacity = MultiwayExternalRowIndex::directory_capacity_for_budgets(
+				resident_directory_budget_bytes, staged_directory_budget_bytes);
+			const auto directory_bytes = directory_capacity.resident_bytes + directory_capacity.staged_bytes;
+			if (directory_bytes >= row_index_cache_bytes)
+				throw std::invalid_argument("external row directory exceeds its admitted row-index cache share");
+			const auto row_record_cache_bytes = row_index_cache_bytes - directory_bytes;
 			if (external.row_page_cache_bytes <= row_index_cache_bytes)
 				throw std::invalid_argument("external row/page cache is below the bounded row-index requirement");
 			auto catalog_config = external_component_config(external, "catalog",
 				external.public_catalog_cache_bytes);
 			catalog_config.profile_compaction_detail = external.profile_external_row_lookup_detail;
 			auto row_config = external_component_config(external, "rows",
-				row_index_cache_bytes);
+				row_record_cache_bytes);
 			row_config.cache_negative_lookups = external.negative_row_cache_enabled;
 			row_config.profile_row_lookups = external.profile_external_row_lookups;
 			row_config.profile_row_lookup_detail = external.profile_external_row_lookup_detail;
@@ -635,7 +649,8 @@ namespace texas::solver::multiway
 				external.directory, std::move(catalog_config), std::move(row_config),
 				std::move(page_config), request.limits().compact_page_width,
 				external.row_page_cache_bytes - row_index_cache_bytes,
-				ancestry_depth, external.synchronous_durability, maximum_page_id);
+				ancestry_depth, external.synchronous_durability, maximum_page_id,
+				resident_directory_budget_bytes, staged_directory_budget_bytes);
 		}
 		merge_stream_views_.reserve(request.limits().worker_count);
 		merge_stream_cursors_.reserve(request.limits().worker_count);

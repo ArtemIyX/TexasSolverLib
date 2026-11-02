@@ -2395,6 +2395,27 @@ TEST_CASE(multiway_external_row_directory_stages_publishes_and_reconstructs)
 	EXPECT_TRUE(!reopened.lookup({ 700U }, 4, metadata));
 }
 
+TEST_CASE(multiway_external_row_directory_partition_stays_within_fixed_cache_budget)
+{
+	using namespace texas::solver::multiway;
+	constexpr std::uint64_t total_row_index_cache_bytes = 16U * 1024U * 1024U;
+	constexpr std::uint64_t resident_budget_bytes = 11U * 1024U * 1024U;
+	constexpr std::uint64_t staged_budget_bytes = 3U * 1024U * 1024U;
+	const auto capacity = MultiwayExternalRowIndex::directory_capacity_for_budgets(
+		resident_budget_bytes, staged_budget_bytes);
+	const auto record_cache_bytes = total_row_index_cache_bytes -
+		capacity.resident_bytes - capacity.staged_bytes;
+	EXPECT_TRUE(capacity.resident_bytes <= resident_budget_bytes);
+	EXPECT_TRUE(capacity.staged_bytes <= staged_budget_bytes);
+	EXPECT_TRUE(record_cache_bytes >= 512U);
+	EXPECT_EQ(capacity.resident_bytes + capacity.staged_bytes + record_cache_bytes,
+		total_row_index_cache_bytes);
+	const auto tiny_capacity = MultiwayExternalRowIndex::directory_capacity_for_budgets(
+		0U, 0U);
+	EXPECT_EQ(tiny_capacity.resident_bytes, 0U);
+	EXPECT_EQ(tiny_capacity.staged_bytes, 0U);
+}
+
 TEST_CASE(multiway_external_compact_pages_batch_capacity_and_abort)
 {
 	using namespace texas::solver::multiway;
