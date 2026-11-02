@@ -1755,15 +1755,18 @@ TEST_CASE(multiway_solver_bounded_stream_append_is_allocation_free_after_constru
 	texas::MultiwayDiscoveryStream discovery(2U, 2U);
 	const auto worker_delta = delta(0U, 1.0, 1.0, 1U);
 	const auto row = root_row();
+	const auto public_state = checked_action_child_public_state();
 	texas::MultiwayAllocationProbe probe;
 	{
 		texas::MultiwayAllocationProbeScope scope(probe);
 		EXPECT_TRUE(stream.try_append(worker_delta));
+		EXPECT_TRUE(discovery.try_append_public_state(public_state));
 		EXPECT_TRUE(discovery.try_append_row(row));
 	}
 	const auto allocations = probe.snapshot();
 	EXPECT_EQ(allocations.allocation_count, 0U);
 	EXPECT_EQ(allocations.allocated_bytes, 0U);
+	EXPECT_EQ(discovery.history_arena().size(), public_state.history.size());
 }
 
 TEST_CASE(multiway_solver_discovery_stream_prepares_sorted_unique_candidates)
@@ -1780,8 +1783,176 @@ TEST_CASE(multiway_solver_discovery_stream_prepares_sorted_unique_candidates)
 	stream.prepare_for_merge();
 	EXPECT_EQ(stream.public_state_count(), 2U);
 	EXPECT_EQ(stream.row_count(), 1U);
-	EXPECT_TRUE(stream.public_states()[0].id < stream.public_states()[1].id);
+	EXPECT_TRUE(stream.public_state_records()[0].id < stream.public_state_records()[1].id);
 	EXPECT_EQ(stream.rows().front().infoset, root_infoset());
+}
+
+TEST_CASE(multiway_solver_flat_discovery_round_trips_fixed_records_and_history)
+{
+	auto child = checked_action_child_public_state();
+	child.history.resize(texas::MULTIWAY_MAX_DECISION_DEPTH, child.history.front());
+	child.canonical_history_id = texas::MultiwayPublicBuilder::stable_history_id(child.history);
+	auto empty_menu = root_public_state();
+	empty_menu.legal_actions.clear();
+	texas::MultiwayDiscoveryStream stream(
+		2U, 0U, child.history.size() + empty_menu.history.size());
+
+	EXPECT_TRUE(stream.try_append_public_state(child));
+	EXPECT_TRUE(stream.try_append_public_state(empty_menu));
+	EXPECT_EQ(stream.public_state_records().size(), 2U);
+	EXPECT_EQ(stream.history_arena().size(), child.history.size());
+	EXPECT_EQ(stream.menu_arena().size(), child.legal_actions.size());
+	expect_public_state_descriptor_equal(child, stream.materialize_public_state(0U));
+	expect_public_state_descriptor_equal(empty_menu, stream.materialize_public_state(1U));
+	EXPECT_EQ(stream.materialize_public_state(1U).legal_actions.size(), 0U);
+}
+
+TEST_CASE(multiway_solver_discovery_legacy_accessor_materializes_compatible_snapshot)
+{
+	const auto child = checked_action_child_public_state();
+	texas::MultiwayDiscoveryStream stream(2U, 0U);
+	EXPECT_TRUE(stream.try_append_public_state(child));
+	const auto& first_snapshot = stream.public_states();
+	EXPECT_EQ(first_snapshot.size(), 1U);
+	expect_public_state_descriptor_equal(child, first_snapshot.front());
+
+	const auto second = action_child_public_state(root_public_state(), 2, 102, 1U);
+	EXPECT_TRUE(stream.try_append_public_state(second));
+	const auto& refreshed_snapshot = stream.public_states();
+	EXPECT_EQ(refreshed_snapshot.size(), 2U);
+	expect_public_state_descriptor_equal(second, refreshed_snapshot[1U]);
+}
+
+TEST_CASE(multiway_solver_discovery_legacy_capacity_grows_for_long_history)
+{
+	auto child = checked_action_child_public_state();
+	child.history.resize(texas::MULTIWAY_MAX_DECISION_DEPTH + 6U, child.history.front());
+	child.canonical_history_id = texas::MultiwayPublicBuilder::stable_history_id(child.history);
+	texas::MultiwayDiscoveryStream legacy(1U, 0U);
+	EXPECT_TRUE(legacy.try_append_public_state(child));
+	EXPECT_EQ(legacy.history_arena().size(), child.history.size());
+	expect_public_state_descriptor_equal(child, legacy.materialize_public_state(0U));
+}
+
+TEST_CASE(multiway_solver_flat_discovery_append_copies_aliased_arena_views)
+{
+	auto child = checked_action_child_public_state();
+	child.history.resize(2U * texas::MULTIWAY_MAX_DECISION_DEPTH + 1U, child.history.front());
+	child.canonical_history_id = texas::MultiwayPublicBuilder::stable_history_id(child.history);
+	texas::MultiwayDiscoveryStream stream(2U, 0U);
+	EXPECT_TRUE(stream.try_append_public_state(child));
+
+	auto alias_descriptor = stream.materialize_public_state(0U);
+	auto alias_view = texas::MultiwayPublicBuilder::view_of(alias_descriptor);
+	alias_view.history = stream.history_arena().data();
+	alias_view.history_count = stream.history_arena().size();
+	alias_view.legal_actions = stream.menu_arena().data();
+	alias_view.legal_action_count = stream.menu_arena().size();
+	EXPECT_TRUE(stream.try_append_public_state(alias_view));
+	EXPECT_EQ(stream.public_state_count(), 2U);
+	expect_public_state_descriptor_equal(alias_descriptor, stream.materialize_public_state(1U));
+}
+
+TEST_CASE(multiway_solver_flat_discovery_sort_preserves_edge_vector_ordering)
+{
+	auto shorter = checked_action_child_public_state();
+	shorter.incoming_edge.kind = texas::MultiwayPublicParentEdgeKind::BoardChance;
+	shorter.incoming_edge.dealt_cards = { 3U };
+	auto longer = shorter;
+	longer.incoming_edge.dealt_cards = { 3U, 7U };
+
+	texas::MultiwayDiscoveryStream stream(2U, 0U);
+	EXPECT_TRUE(stream.try_append_public_state(longer));
+	EXPECT_TRUE(stream.try_append_public_state(shorter));
+	stream.sort_fixed_order();
+
+	EXPECT_EQ(stream.public_state_records()[0U].dealt_card_count, 1U);
+	EXPECT_EQ(stream.public_state_records()[1U].dealt_card_count, 2U);
+}
+
+TEST_CASE(multiway_solver_flat_discovery_capacity_failure_preserves_record_and_arena)
+{
+	const auto child = checked_action_child_public_state();
+	texas::MultiwayDiscoveryStream no_history_capacity(2U, 0U, 0U);
+	EXPECT_TRUE(!no_history_capacity.try_append_public_state(child));
+	EXPECT_TRUE(no_history_capacity.public_state_capacity_exhausted());
+	EXPECT_EQ(no_history_capacity.public_state_count(), 0U);
+	EXPECT_TRUE(no_history_capacity.history_arena().empty());
+
+	texas::MultiwayDiscoveryStream no_menu_capacity(1U, 0U, child.history.size(), 0U);
+	EXPECT_TRUE(!no_menu_capacity.try_append_public_state(child));
+	EXPECT_TRUE(no_menu_capacity.public_state_capacity_exhausted());
+	EXPECT_EQ(no_menu_capacity.public_state_count(), 0U);
+	EXPECT_TRUE(no_menu_capacity.history_arena().empty());
+	EXPECT_TRUE(no_menu_capacity.menu_arena().empty());
+
+	texas::MultiwayDiscoveryStream one_record_capacity(1U, 0U, child.history.size());
+	EXPECT_TRUE(one_record_capacity.try_append_public_state(child));
+	const auto history_after_first = one_record_capacity.history_arena();
+	EXPECT_TRUE(!one_record_capacity.try_append_public_state(child));
+	EXPECT_TRUE(one_record_capacity.public_state_capacity_exhausted());
+	EXPECT_EQ(one_record_capacity.public_state_count(), 1U);
+	EXPECT_EQ(one_record_capacity.history_arena(), history_after_first);
+}
+
+TEST_CASE(multiway_solver_flat_discovery_rewind_truncates_history_and_reuses_capacity)
+{
+	const auto first = checked_action_child_public_state();
+	const auto second = action_child_public_state(root_public_state(), 2, 102, 1U);
+	texas::MultiwayDiscoveryStream stream(3U, 0U, first.history.size() + second.history.size());
+	EXPECT_TRUE(stream.try_append_public_state(first));
+	EXPECT_TRUE(stream.try_append_public_state(second));
+	const auto retained_history_size = first.history.size();
+	stream.rewind_to(1U, 0U, 0U, 0U, 0U);
+	EXPECT_EQ(stream.public_state_count(), 1U);
+	EXPECT_EQ(stream.history_arena().size(), retained_history_size);
+	EXPECT_EQ(stream.menu_arena().size(), first.legal_actions.size());
+	EXPECT_TRUE(stream.try_append_public_state(second));
+	expect_public_state_descriptor_equal(second, stream.materialize_public_state(1U));
+
+	stream.rewind();
+	EXPECT_TRUE(stream.public_state_records().empty());
+	EXPECT_TRUE(stream.history_arena().empty());
+	EXPECT_TRUE(stream.menu_arena().empty());
+	EXPECT_TRUE(!stream.public_state_capacity_exhausted());
+	EXPECT_TRUE(stream.try_append_public_state(first));
+	expect_public_state_descriptor_equal(first, stream.materialize_public_state(0U));
+}
+
+TEST_CASE(multiway_solver_flat_discovery_rewind_remains_safe_after_sort)
+{
+	std::vector<texas::MultiwayPublicStateDescriptor> children = {
+		action_child_public_state(root_public_state(), 2, 102, 0U),
+		action_child_public_state(root_public_state(), 2, 102, 1U),
+		action_child_public_state(root_public_state(), 2, 102, 2U),
+	};
+	std::sort(children.begin(), children.end(), [](const auto& left, const auto& right) {
+		return right.id < left.id;
+	});
+	std::size_t history_capacity = 0U;
+	std::size_t menu_capacity = 0U;
+	for (const auto& child : children)
+	{
+		history_capacity += child.history.size();
+		menu_capacity += child.legal_actions.size();
+	}
+	texas::MultiwayDiscoveryStream stream(3U, 0U, history_capacity, menu_capacity);
+	for (const auto& child : children)
+		EXPECT_TRUE(stream.try_append_public_state(child));
+	stream.sort_fixed_order();
+	stream.rewind_to(2U, 0U, 0U, 0U, 0U);
+	EXPECT_EQ(stream.public_state_count(), 2U);
+	for (std::size_t index = 0U; index < 2U; ++index)
+	{
+		const auto& record = stream.public_state_records()[index];
+		EXPECT_TRUE(record.history_offset <= stream.history_arena().size());
+		EXPECT_TRUE(record.history_count <= stream.history_arena().size() - record.history_offset);
+		expect_public_state_descriptor_equal(stream.materialize_public_state(index), children[2U - index]);
+	}
+	EXPECT_TRUE(stream.try_append_public_state(children[0U]));
+	expect_public_state_descriptor_equal(children[0U], stream.materialize_public_state(2U));
+	EXPECT_EQ(stream.history_arena().size(), history_capacity);
+	EXPECT_EQ(stream.menu_arena().size(), menu_capacity);
 }
 
 TEST_CASE(multiway_solver_discovery_stream_rejects_conflicting_candidates)

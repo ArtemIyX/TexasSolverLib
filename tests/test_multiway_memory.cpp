@@ -517,17 +517,44 @@ TEST_CASE(multiway_memory_preflight_uses_each_explicit_worker_stream_capacity)
 	explicit_limits.max_continuation_delta_entries_per_worker = 3U;
 	explicit_limits.max_discovery_public_states_per_worker = 5U;
 	explicit_limits.max_discovery_rows_per_worker = 7U;
+	texas::MultiwayMemoryInputs inputs;
+	inputs.discovery_history_entries_per_worker = 11U;
+	inputs.discovery_menu_entries_per_worker = 13U;
 	const auto result = texas::preflight_multiway_memory(
-		explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U });
+		explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U }, inputs);
 	const auto workers = static_cast<std::uint64_t>(explicit_limits.worker_count);
 	const auto expected_worker_bytes =
-		workers * 2U * sizeof(texas::MultiwayWorkerDelta) + workers * 3U * sizeof(texas::MultiwayContinuationDelta) + workers * (sizeof(texas::MultiwayPrivateWorkerScratch) + sizeof(texas::MultiwayWorkerDeltaStream) + sizeof(texas::MultiwayContinuationDeltaStream) + sizeof(std::thread));
-	const auto expected_discovery_bytes = workers * (5U * sizeof(texas::MultiwayPublicStateDescriptor) + 7U * sizeof(texas::MultiwaySparseRowShape));
+		workers * 2U * sizeof(texas::MultiwayWorkerDelta) + workers * 3U * sizeof(texas::MultiwayContinuationDelta) + workers * (sizeof(texas::MultiwayPrivateWorkerScratch) + sizeof(texas::MultiwayWorkerDeltaStream) + sizeof(texas::MultiwayContinuationDeltaStream) + sizeof(texas::MultiwayDiscoveryStream) + sizeof(std::thread));
+	const auto expected_discovery_bytes = workers * (
+		5U * sizeof(texas::MultiwayDiscoveryRecord) +
+		5U * sizeof(std::size_t) +
+		11U * sizeof(texas::MultiwayPublicHistoryEntry) +
+		13U * sizeof(texas::MultiwayActionDescriptor) +
+		5U * (sizeof(texas::MultiwayPublicStateDescriptor) + 13U +
+			texas::kMultiwayFixedMaxSeats * (4U * sizeof(int) + 5U * sizeof(std::uint8_t))) +
+		11U * sizeof(texas::MultiwayPublicHistoryEntry) +
+		13U * sizeof(texas::MultiwayActionDescriptor) +
+		7U * sizeof(texas::MultiwaySparseRowShape));
 	const auto expected_merge_bytes = workers * (2U * (sizeof(texas::MultiwayWorkerDelta) + 3U * sizeof(std::uint64_t) + sizeof(void*)) + 3U * sizeof(texas::MultiwayContinuationDelta));
 	EXPECT_EQ(result.estimate.worker_delta_bytes, expected_worker_bytes);
 	EXPECT_EQ(result.estimate.discovery_stream_bytes, expected_discovery_bytes);
 	EXPECT_EQ(result.estimate.merge_scratch_bytes,
 		expected_merge_bytes + explicit_limits.max_sparse_values * texas::MultiwaySolverCoordinator::pending_merge_cell_size());
+}
+
+TEST_CASE(multiway_memory_preflight_checks_flat_discovery_history_capacity_overflow)
+{
+	auto explicit_limits = limits();
+	texas::MultiwayMemoryInputs inputs;
+	inputs.discovery_history_entries_per_worker = std::numeric_limits<std::uint64_t>::max();
+	EXPECT_THROW(texas::preflight_multiway_memory(
+				 explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U }, inputs),
+		std::length_error);
+	inputs.discovery_history_entries_per_worker = 0U;
+	inputs.discovery_menu_entries_per_worker = std::numeric_limits<std::uint64_t>::max();
+	EXPECT_THROW(texas::preflight_multiway_memory(
+				 explicit_limits, texas::MultiwayMemoryBudget{ 1U, 10'000'000U, 9'000'000U }, inputs),
+		std::length_error);
 }
 
 TEST_CASE(multiway_memory_preflight_uses_packed_catalog_and_separates_output_cache)

@@ -443,10 +443,10 @@ TEST_CASE(multiway_public_chance_traversal_matches_descriptor_chance_reference)
 		}
 	}
 
-	EXPECT_EQ(discoveries.public_states().size(), expected.size());
+	EXPECT_EQ(discoveries.public_state_count(), expected.size());
 	for (std::size_t index = 0U; index < expected.size(); ++index)
 	{
-		const auto& actual = discoveries.public_states()[index];
+		const auto actual = discoveries.materialize_public_state(index);
 		EXPECT_TRUE(texas::MultiwaySolverCoordinator::public_state_candidates_compatible(
 			actual, expected[index]));
 		EXPECT_EQ(actual.parent_id, expected[index].parent_id);

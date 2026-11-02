@@ -1367,15 +1367,40 @@ namespace texas::solver::multiway
 			checked_multiply(
 				limits.worker_count,
 				static_cast<std::uint64_t>(
-					sizeof(MultiwayPrivateWorkerScratch) + sizeof(MultiwayWorkerDeltaStream) + sizeof(MultiwayContinuationDeltaStream) + sizeof(std::thread))));
+					sizeof(MultiwayPrivateWorkerScratch) + sizeof(MultiwayWorkerDeltaStream) +
+					sizeof(MultiwayContinuationDeltaStream) + sizeof(MultiwayDiscoveryStream) + sizeof(std::thread))));
 		result.estimate.worker_delta_bytes = checked_add(result.estimate.worker_delta_bytes,
 			checked_multiply(aggregate_continuation_entries, sizeof(MultiwayContinuationDelta)));
 		const auto aggregate_public_states = checked_multiply(
 			limits.worker_count, limits.discovery_public_state_capacity());
 		const auto aggregate_rows = checked_multiply(
 			limits.worker_count, limits.discovery_row_capacity());
+		const auto aggregate_discovery_history_entries = checked_multiply(
+			limits.worker_count, inputs.discovery_history_entries_per_worker);
+		const auto aggregate_discovery_menu_entries = checked_multiply(
+			limits.worker_count, inputs.discovery_menu_entries_per_worker);
+		const auto per_materialized_descriptor_payload_bytes = checked_add(
+			13U,
+			checked_multiply(
+				kMultiwayFixedMaxSeats,
+				4U * sizeof(int) + 5U * sizeof(std::uint8_t)));
+		const auto materialized_descriptor_bytes = checked_multiply(
+			aggregate_public_states,
+			checked_add(sizeof(MultiwayPublicStateDescriptor), per_materialized_descriptor_payload_bytes));
 		result.estimate.discovery_stream_bytes = checked_add(
-			checked_multiply(aggregate_public_states, sizeof(MultiwayPublicStateDescriptor)),
+			checked_add(
+				checked_add(
+					checked_add(
+						checked_multiply(aggregate_public_states, sizeof(MultiwayDiscoveryRecord)),
+						checked_multiply(aggregate_public_states, sizeof(std::size_t))),
+					checked_add(
+						checked_multiply(aggregate_discovery_history_entries, sizeof(MultiwayPublicHistoryEntry)),
+						checked_multiply(aggregate_discovery_menu_entries, sizeof(MultiwayActionDescriptor)))),
+				checked_add(
+					materialized_descriptor_bytes,
+					checked_add(
+						checked_multiply(aggregate_discovery_history_entries, sizeof(MultiwayPublicHistoryEntry)),
+						checked_multiply(aggregate_discovery_menu_entries, sizeof(MultiwayActionDescriptor))))),
 			checked_multiply(aggregate_rows, sizeof(MultiwaySparseRowShape)));
 		result.estimate.merge_scratch_bytes = checked_add(
 			checked_multiply(limits.max_sparse_values, MultiwaySolverCoordinator::pending_merge_cell_size()),

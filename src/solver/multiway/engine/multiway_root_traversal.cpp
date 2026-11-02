@@ -864,14 +864,14 @@ namespace
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_decision.public_descriptor_build");
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::PublicGraphAdmission);
-			auto public_child = child.materialize(context.history_scratch, context.edge_scratch);
+			const auto public_child = child.view(context.history_scratch, context.edge_scratch);
 			if (context.discovery_stream != nullptr)
 			{
 				if (!context.discovery_stream->try_append_public_state(public_child))
 					context.accepted = false;
 			}
 			else
-				coordinator_->admit_public_state(public_child);
+				coordinator_->admit_public_state(MultiwayPublicBuilder::materialize(public_child));
 		}
 		if (next.next_node_kind() == MultiwayNextNodeKind::FoldTerminal || next.next_node_kind() == MultiwayNextNodeKind::ShowdownTerminal)
 		{
@@ -1041,7 +1041,7 @@ namespace
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.traverse_public_chance.public_descriptor_build");
 			MultiwaySearchProfileScope profile_scope(
 				context.profile, MultiwaySearchProfileStage::PublicGraphAdmission);
-			auto public_chance_child = chance_child.materialize(
+			const auto public_chance_child = chance_child.view(
 				context.history_scratch, context.edge_scratch);
 			if (context.discovery_stream != nullptr)
 			{
@@ -1049,7 +1049,7 @@ namespace
 					context.accepted = false;
 			}
 			else
-				coordinator_->admit_public_state(public_chance_child);
+				coordinator_->admit_public_state(MultiwayPublicBuilder::materialize(public_chance_child));
 		}
 
 		const auto saved_chance_reach = context.public_chance_reach;
@@ -1126,7 +1126,7 @@ namespace
 			{
 				MultiwaySearchProfileScope profile_scope(
 					context.profile, MultiwaySearchProfileStage::PublicGraphAdmission);
-				auto public_transition_child = transition_child.materialize(
+				const auto public_transition_child = transition_child.view(
 					context.history_scratch, context.edge_scratch);
 				if (context.discovery_stream != nullptr)
 				{
@@ -1134,7 +1134,7 @@ namespace
 						context.accepted = false;
 				}
 				else
-					coordinator_->admit_public_state(public_transition_child);
+					coordinator_->admit_public_state(MultiwayPublicBuilder::materialize(public_transition_child));
 			}
 			if (decision_depth < max_decision_depth_)
 			{
@@ -1338,5 +1338,13 @@ namespace
 		scratch.incoming_edge.transition_board.reserve(5U);
 		reserve_snapshot_storage(scratch.leaf_betting, kMultiwayFixedMaxSeats);
 		scratch.leaf_board.reserve(5U);
+	}
+
+	std::size_t MultiwayRootExternalSamplingTraversal::max_history_entries_per_state() const noexcept
+	{
+		const auto root_history_size = root_->public_state.history.size();
+		return root_history_size > std::numeric_limits<std::size_t>::max() - max_decision_depth_
+			? std::numeric_limits<std::size_t>::max()
+			: root_history_size + max_decision_depth_;
 	}
 } // namespace texas::solver::multiway

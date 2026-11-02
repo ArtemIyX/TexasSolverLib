@@ -305,16 +305,35 @@ namespace texas::solver::multiway
 			const auto& scratch = worker_scratch_[index];
 			result.workers[index].regret_delta_stream = scratch.stream.memory_snapshot();
 			result.workers[index].continuation_delta_stream = scratch.continuation_stream.memory_snapshot();
-			const auto& public_states = scratch.discovery.public_states();
+			const auto& public_states = scratch.discovery.public_state_records();
+			const auto& history_arena = scratch.discovery.history_arena();
+			const auto& menu_arena = scratch.discovery.menu_arena();
 			const auto& rows = scratch.discovery.rows();
-			result.workers[index].discovery_public_states.add_buffer(public_states.size(), public_states.capacity(), sizeof(MultiwayPublicStateDescriptor));
-			for (const auto& state : public_states)
+			result.workers[index].discovery_public_states.add_buffer(public_states.size(), public_states.capacity(), sizeof(MultiwayDiscoveryRecord));
+			result.workers[index].discovery_public_states.add_buffer(history_arena.size(), history_arena.capacity(), sizeof(MultiwayPublicHistoryEntry));
+			result.workers[index].discovery_public_states.add_buffer(menu_arena.size(), menu_arena.capacity(), sizeof(MultiwayActionDescriptor));
+			result.workers[index].discovery_public_states.add_buffer(
+				scratch.discovery.rewind_order_scratch_.size(),
+				scratch.discovery.rewind_order_scratch_.capacity(), sizeof(std::size_t));
+			const auto& compatibility_states = scratch.discovery.compatibility_public_states_;
+			result.workers[index].discovery_public_states.add_buffer(
+				compatibility_states.size(), compatibility_states.capacity(), sizeof(MultiwayPublicStateDescriptor));
+			for (const auto& state : compatibility_states)
 			{
 				result.workers[index].discovery_public_states.add_buffer(state.incoming_edge.dealt_cards.size(), state.incoming_edge.dealt_cards.capacity(), sizeof(std::uint8_t));
 				result.workers[index].discovery_public_states.add_buffer(state.incoming_edge.transition_board.size(), state.incoming_edge.transition_board.capacity(), sizeof(std::uint8_t));
 				result.workers[index].discovery_public_states.add_buffer(state.board.size(), state.board.capacity(), sizeof(std::uint8_t));
 				result.workers[index].discovery_public_states.add_buffer(state.history.size(), state.history.capacity(), sizeof(MultiwayPublicHistoryEntry));
 				result.workers[index].discovery_public_states.add_buffer(state.legal_actions.size(), state.legal_actions.capacity(), sizeof(MultiwayActionDescriptor));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.stacks.size(), state.betting.stacks.capacity(), sizeof(int));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.contributions.size(), state.betting.contributions.capacity(), sizeof(int));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.street_contributions.size(), state.betting.street_contributions.capacity(), sizeof(int));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.folded.size(), state.betting.folded.capacity(), sizeof(std::uint8_t));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.all_in.size(), state.betting.all_in.capacity(), sizeof(std::uint8_t));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.may_raise.size(), state.betting.may_raise.capacity(), sizeof(std::uint8_t));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.pending.size(), state.betting.pending.capacity(), sizeof(std::uint8_t));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.has_acted.size(), state.betting.has_acted.capacity(), sizeof(std::uint8_t));
+				result.workers[index].discovery_public_states.add_buffer(state.betting.bet_faced_when_acted.size(), state.betting.bet_faced_when_acted.capacity(), sizeof(int));
 			}
 			result.workers[index].discovery_rows.add_buffer(rows.size(), rows.capacity(), sizeof(MultiwaySparseRowShape));
 			result.workers[index].action_menu_scratch.add_buffer(
@@ -379,6 +398,15 @@ namespace texas::solver::multiway
 			result.discovery_outputs.add_buffer(state.board.size(), state.board.capacity(), sizeof(std::uint8_t));
 			result.discovery_outputs.add_buffer(state.history.size(), state.history.capacity(), sizeof(MultiwayPublicHistoryEntry));
 			result.discovery_outputs.add_buffer(state.legal_actions.size(), state.legal_actions.capacity(), sizeof(MultiwayActionDescriptor));
+			result.discovery_outputs.add_buffer(state.betting.stacks.size(), state.betting.stacks.capacity(), sizeof(int));
+			result.discovery_outputs.add_buffer(state.betting.contributions.size(), state.betting.contributions.capacity(), sizeof(int));
+			result.discovery_outputs.add_buffer(state.betting.street_contributions.size(), state.betting.street_contributions.capacity(), sizeof(int));
+			result.discovery_outputs.add_buffer(state.betting.folded.size(), state.betting.folded.capacity(), sizeof(std::uint8_t));
+			result.discovery_outputs.add_buffer(state.betting.all_in.size(), state.betting.all_in.capacity(), sizeof(std::uint8_t));
+			result.discovery_outputs.add_buffer(state.betting.may_raise.size(), state.betting.may_raise.capacity(), sizeof(std::uint8_t));
+			result.discovery_outputs.add_buffer(state.betting.pending.size(), state.betting.pending.capacity(), sizeof(std::uint8_t));
+			result.discovery_outputs.add_buffer(state.betting.has_acted.size(), state.betting.has_acted.capacity(), sizeof(std::uint8_t));
+			result.discovery_outputs.add_buffer(state.betting.bet_faced_when_acted.size(), state.betting.bet_faced_when_acted.capacity(), sizeof(int));
 		}
 		result.discovery_outputs.add_buffer(discovery_rows_.size(), discovery_rows_.capacity(), sizeof(MultiwaySparseRowShape));
 		result.worker_batches.add_buffer(worker_batches_.size(), worker_batches_.capacity(), sizeof(MultiwayWorkerBatch));

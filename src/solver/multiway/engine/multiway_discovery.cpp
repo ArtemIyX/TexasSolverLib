@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <cstddef>
 #include <cstdint>
@@ -46,30 +47,262 @@ namespace texas::solver::multiway
 			return left.action_menu_id < right.action_menu_id;
 		}
 
-		[[nodiscard]] bool public_state_candidate_less(
-			const MultiwayPublicStateDescriptor& left,
-			const MultiwayPublicStateDescriptor& right) noexcept
+		[[nodiscard]] bool discovery_betting_equal(
+			const MultiwayDiscoveryBettingSnapshot& left,
+			const MultiwayDiscoveryBettingSnapshot& right) noexcept
 		{
-			if (left.id != right.id)
-				return left.id < right.id;
-			if (left.parent_id != right.parent_id)
-				return left.parent_id < right.parent_id;
-			if (left.incoming_edge.kind != right.incoming_edge.kind)
-				return static_cast<std::uint8_t>(left.incoming_edge.kind) < static_cast<std::uint8_t>(right.incoming_edge.kind);
-			if (action_descriptor_less(left.incoming_edge.action, right.incoming_edge.action))
-				return true;
-			if (action_descriptor_less(right.incoming_edge.action, left.incoming_edge.action))
+			if (left.stacks_count != right.stacks_count ||
+				left.contributions_count != right.contributions_count ||
+				left.street_contributions_count != right.street_contributions_count ||
+				left.folded_count != right.folded_count || left.all_in_count != right.all_in_count ||
+				left.may_raise_count != right.may_raise_count || left.pending_count != right.pending_count ||
+				left.has_acted_count != right.has_acted_count ||
+				left.bet_faced_when_acted_count != right.bet_faced_when_acted_count ||
+				left.current_player != right.current_player ||
+				left.last_aggressor != right.last_aggressor || left.current_bet != right.current_bet ||
+				left.last_full_raise_size != right.last_full_raise_size || left.big_blind != right.big_blind ||
+				left.street != right.street ||
+				left.stacks_count > kMultiwayFixedMaxSeats ||
+				left.contributions_count > kMultiwayFixedMaxSeats ||
+				left.street_contributions_count > kMultiwayFixedMaxSeats ||
+				left.folded_count > kMultiwayFixedMaxSeats || left.all_in_count > kMultiwayFixedMaxSeats ||
+				left.may_raise_count > kMultiwayFixedMaxSeats || left.pending_count > kMultiwayFixedMaxSeats ||
+				left.has_acted_count > kMultiwayFixedMaxSeats ||
+				left.bet_faced_when_acted_count > kMultiwayFixedMaxSeats)
 				return false;
-			if (left.incoming_edge.dealt_card != right.incoming_edge.dealt_card)
-				return left.incoming_edge.dealt_card < right.incoming_edge.dealt_card;
-			if (left.incoming_edge.dealt_cards != right.incoming_edge.dealt_cards)
-				return std::lexicographical_compare(
-					left.incoming_edge.dealt_cards.begin(), left.incoming_edge.dealt_cards.end(),
-					right.incoming_edge.dealt_cards.begin(), right.incoming_edge.dealt_cards.end());
-			if (left.incoming_edge.transition_board != right.incoming_edge.transition_board)
-				return std::lexicographical_compare(
-					left.incoming_edge.transition_board.begin(), left.incoming_edge.transition_board.end(),
-					right.incoming_edge.transition_board.begin(), right.incoming_edge.transition_board.end());
+			const auto equal_prefix = [](const auto& left_values, const auto& right_values, std::size_t count) {
+				return std::equal(left_values.begin(), left_values.begin() + count, right_values.begin());
+			};
+			if (!equal_prefix(left.stacks, right.stacks, left.stacks_count) ||
+				!equal_prefix(left.contributions, right.contributions, left.contributions_count) ||
+				!equal_prefix(left.street_contributions, right.street_contributions, left.street_contributions_count) ||
+				!equal_prefix(left.folded, right.folded, left.folded_count) ||
+				!equal_prefix(left.all_in, right.all_in, left.all_in_count) ||
+				!equal_prefix(left.may_raise, right.may_raise, left.may_raise_count) ||
+				!equal_prefix(left.pending, right.pending, left.pending_count) ||
+				!equal_prefix(left.has_acted, right.has_acted, left.has_acted_count) ||
+				!equal_prefix(left.bet_faced_when_acted, right.bet_faced_when_acted, left.bet_faced_when_acted_count))
+				return false;
+			return true;
+		}
+
+		template <typename T, std::size_t Capacity>
+		void copy_bounded_values(
+			const std::vector<T>& source,
+			std::array<T, Capacity>& destination,
+			std::uint8_t& destination_count)
+		{
+			if (source.size() > Capacity)
+				throw std::length_error("multiway discovery betting field exceeds fixed capacity");
+			destination_count = static_cast<std::uint8_t>(source.size());
+			std::copy(source.begin(), source.end(), destination.begin());
+		}
+
+		template <typename T>
+		[[nodiscard]] bool pointer_starts_in_vector(
+			const std::vector<T>& values,
+			const T* pointer) noexcept
+		{
+			if (pointer == nullptr || values.empty())
+				return false;
+			const std::less<const T*> less;
+			const auto* begin = values.data();
+			const auto* end = begin + values.size();
+			return !less(pointer, begin) && less(pointer, end);
+		}
+
+		void copy_discovery_betting(
+			const MultiwayPublicStateView& view,
+			MultiwayDiscoveryBettingSnapshot& destination)
+		{
+			if (view.betting != nullptr)
+			{
+				const auto& source = *view.betting;
+				copy_bounded_values(source.stacks, destination.stacks, destination.stacks_count);
+				copy_bounded_values(source.contributions, destination.contributions, destination.contributions_count);
+				copy_bounded_values(source.street_contributions, destination.street_contributions, destination.street_contributions_count);
+				copy_bounded_values(source.folded, destination.folded, destination.folded_count);
+				copy_bounded_values(source.all_in, destination.all_in, destination.all_in_count);
+				copy_bounded_values(source.may_raise, destination.may_raise, destination.may_raise_count);
+				copy_bounded_values(source.pending, destination.pending, destination.pending_count);
+				copy_bounded_values(source.has_acted, destination.has_acted, destination.has_acted_count);
+				copy_bounded_values(source.bet_faced_when_acted, destination.bet_faced_when_acted, destination.bet_faced_when_acted_count);
+				destination.current_player = source.current_player;
+				destination.last_aggressor = source.last_aggressor;
+				destination.current_bet = source.current_bet;
+				destination.last_full_raise_size = source.last_full_raise_size;
+				destination.big_blind = source.big_blind;
+				destination.street = source.street;
+				return;
+			}
+
+			const auto& source = *view.fixed_betting;
+			if (source.seat_count > kMultiwayFixedMaxSeats)
+				throw std::length_error("multiway discovery fixed betting state exceeds seat capacity");
+			destination.stacks_count = source.seat_count;
+			destination.contributions_count = source.seat_count;
+			destination.street_contributions_count = source.seat_count;
+			destination.folded_count = source.seat_count;
+			destination.all_in_count = source.seat_count;
+			destination.may_raise_count = source.seat_count;
+			destination.pending_count = source.seat_count;
+			destination.has_acted_count = source.seat_count;
+			destination.bet_faced_when_acted_count = source.seat_count;
+			for (std::size_t seat = 0U; seat < source.seat_count; ++seat)
+			{
+				destination.stacks[seat] = source.stacks[seat];
+				destination.contributions[seat] = source.contributions[seat];
+				destination.street_contributions[seat] = source.street_contributions[seat];
+				destination.folded[seat] = static_cast<std::uint8_t>(source.folded[seat]);
+				destination.all_in[seat] = static_cast<std::uint8_t>(source.all_in[seat]);
+				destination.may_raise[seat] = static_cast<std::uint8_t>(source.may_raise[seat]);
+				destination.pending[seat] = static_cast<std::uint8_t>(source.pending[seat]);
+				destination.has_acted[seat] = static_cast<std::uint8_t>(source.has_acted[seat]);
+				destination.bet_faced_when_acted[seat] = source.bet_faced_when_acted[seat];
+			}
+			destination.current_player = source.current_player;
+			destination.last_aggressor = source.last_aggressor;
+			destination.current_bet = source.current_bet;
+			destination.last_full_raise_size = source.last_full_raise_size;
+			destination.big_blind = source.big_blind;
+			destination.street = source.street;
+		}
+
+		[[nodiscard]] bool record_history_equal(
+			const MultiwayDiscoveryStream& left_stream,
+			const MultiwayDiscoveryRecord& left,
+			const MultiwayDiscoveryStream& right_stream,
+			const MultiwayDiscoveryRecord& right) noexcept
+		{
+			if (left.history_count != right.history_count ||
+				left.history_offset > left_stream.history_arena().size() ||
+				right.history_offset > right_stream.history_arena().size() ||
+				left.history_count > left_stream.history_arena().size() - left.history_offset ||
+				right.history_count > right_stream.history_arena().size() - right.history_offset)
+				return false;
+			for (std::size_t index = 0U; index < left.history_count; ++index)
+			{
+				if (!(left_stream.history_arena()[left.history_offset + index] ==
+					right_stream.history_arena()[right.history_offset + index]))
+					return false;
+			}
+			return true;
+		}
+
+		[[nodiscard]] bool record_payload_equal(
+			const MultiwayDiscoveryStream& left_stream,
+			const MultiwayDiscoveryRecord& left,
+			const MultiwayDiscoveryStream& right_stream,
+			const MultiwayDiscoveryRecord& right) noexcept
+		{
+			if (left.id != right.id ||
+				left.canonical_history_id != right.canonical_history_id ||
+				!discovery_betting_equal(left.betting, right.betting) ||
+				left.board_count != right.board_count ||
+				left.board_count > left.board.size() ||
+				left.board_runout != right.board_runout ||
+				left.legal_action_count != right.legal_action_count ||
+				left.legal_action_offset > left_stream.menu_arena().size() ||
+				right.legal_action_offset > right_stream.menu_arena().size() ||
+				left.legal_action_count > left_stream.menu_arena().size() - left.legal_action_offset ||
+				right.legal_action_count > right_stream.menu_arena().size() - right.legal_action_offset ||
+				!record_history_equal(left_stream, left, right_stream, right))
+				return false;
+			for (std::size_t index = 0U; index < left.board_count; ++index)
+				if (left.board[index] != right.board[index])
+					return false;
+			for (std::size_t index = 0U; index < left.legal_action_count; ++index)
+				if (left_stream.menu_arena()[left.legal_action_offset + index] !=
+					right_stream.menu_arena()[right.legal_action_offset + index])
+					return false;
+			return true;
+		}
+
+		[[nodiscard]] bool record_edge_equal(
+			const MultiwayDiscoveryRecord& left,
+			const MultiwayDiscoveryRecord& right) noexcept
+		{
+			if (left.incoming_kind != right.incoming_kind || left.incoming_action != right.incoming_action ||
+				left.dealt_card != right.dealt_card || left.dealt_card_count != right.dealt_card_count ||
+				left.transition_board_count != right.transition_board_count ||
+				left.dealt_card_count > left.dealt_cards.size() ||
+				left.transition_board_count > left.transition_board.size())
+				return false;
+			for (std::size_t index = 0U; index < left.dealt_card_count; ++index)
+				if (left.dealt_cards[index] != right.dealt_cards[index])
+					return false;
+			for (std::size_t index = 0U; index < left.transition_board_count; ++index)
+				if (left.transition_board[index] != right.transition_board[index])
+					return false;
+			return true;
+		}
+
+		[[nodiscard]] bool record_exact_equal(
+			const MultiwayDiscoveryStream& left_stream,
+			const MultiwayDiscoveryRecord& left,
+			const MultiwayDiscoveryStream& right_stream,
+			const MultiwayDiscoveryRecord& right) noexcept
+		{
+			return left.parent_id == right.parent_id &&
+				record_edge_equal(left, right) &&
+				record_payload_equal(left_stream, left, right_stream, right);
+		}
+
+		[[nodiscard]] bool record_compatible(
+			const MultiwayDiscoveryStream& left_stream,
+			const MultiwayDiscoveryRecord& left,
+			const MultiwayDiscoveryStream& right_stream,
+			const MultiwayDiscoveryRecord& right) noexcept
+		{
+			if (record_exact_equal(left_stream, left, right_stream, right))
+				return true;
+			const auto chance_or_transition = [](MultiwayPublicParentEdgeKind kind) {
+				return kind == MultiwayPublicParentEdgeKind::BoardChance ||
+					kind == MultiwayPublicParentEdgeKind::StreetTransition;
+			};
+			return record_payload_equal(left_stream, left, right_stream, right) &&
+				chance_or_transition(left.incoming_kind) &&
+				chance_or_transition(right.incoming_kind);
+		}
+
+		[[nodiscard]] bool discovery_record_less(
+			const MultiwayDiscoveryRecord& left,
+			const MultiwayDiscoveryRecord& right) noexcept
+		{
+			const auto& lhs = left;
+			const auto& rhs = right;
+			if (lhs.id != rhs.id)
+				return lhs.id < rhs.id;
+			if (lhs.parent_id != rhs.parent_id)
+				return lhs.parent_id < rhs.parent_id;
+			if (lhs.incoming_kind != rhs.incoming_kind)
+				return static_cast<std::uint8_t>(lhs.incoming_kind) < static_cast<std::uint8_t>(rhs.incoming_kind);
+			if (action_descriptor_less(lhs.incoming_action, rhs.incoming_action))
+				return true;
+			if (action_descriptor_less(rhs.incoming_action, lhs.incoming_action))
+				return false;
+			if (lhs.dealt_card != rhs.dealt_card)
+				return lhs.dealt_card < rhs.dealt_card;
+			const auto dealt_cards_less = std::lexicographical_compare(
+				lhs.dealt_cards.begin(), lhs.dealt_cards.begin() + lhs.dealt_card_count,
+				rhs.dealt_cards.begin(), rhs.dealt_cards.begin() + rhs.dealt_card_count);
+			const auto dealt_cards_greater = std::lexicographical_compare(
+				rhs.dealt_cards.begin(), rhs.dealt_cards.begin() + rhs.dealt_card_count,
+				lhs.dealt_cards.begin(), lhs.dealt_cards.begin() + lhs.dealt_card_count);
+			if (dealt_cards_less || dealt_cards_greater)
+				return dealt_cards_less;
+			if (lhs.dealt_card_count != rhs.dealt_card_count)
+				return lhs.dealt_card_count < rhs.dealt_card_count;
+			const auto transition_board_less = std::lexicographical_compare(
+				lhs.transition_board.begin(), lhs.transition_board.begin() + lhs.transition_board_count,
+				rhs.transition_board.begin(), rhs.transition_board.begin() + rhs.transition_board_count);
+			const auto transition_board_greater = std::lexicographical_compare(
+				rhs.transition_board.begin(), rhs.transition_board.begin() + rhs.transition_board_count,
+				lhs.transition_board.begin(), lhs.transition_board.begin() + lhs.transition_board_count);
+			if (transition_board_less || transition_board_greater)
+				return transition_board_less;
+			if (lhs.transition_board_count != rhs.transition_board_count)
+				return lhs.transition_board_count < rhs.transition_board_count;
 			return false;
 		}
 
@@ -132,12 +365,13 @@ namespace texas::solver::multiway
 				}
 				{
 					TEXASSOLVER_TRACY_ZONE_SCOPED("mw.coordinator.discovery_merge.public_states.single_stream.telemetry");
-					for (const auto& state : stream.public_states())
-						record_discovery_descriptor_copy(state, diagnostics);
-				}
-				{
-					TEXASSOLVER_TRACY_ZONE_SCOPED("mw.coordinator.discovery_merge.public_states.single_stream.copy");
-					output.assign(stream.public_states().begin(), stream.public_states().end());
+					output.clear();
+					output.reserve(stream.public_state_count());
+					for (std::size_t index = 0U; index < stream.public_state_count(); ++index)
+					{
+						output.push_back(stream.materialize_public_state(index));
+						record_discovery_descriptor_copy(output.back(), diagnostics);
+					}
 				}
 				{
 					TEXASSOLVER_TRACY_ZONE_SCOPED("mw.coordinator.discovery_merge.public_states.single_stream.cursor");
@@ -174,30 +408,37 @@ namespace texas::solver::multiway
 					{
 						if (cursors[stream_index] == streams[stream_index]->public_state_count())
 							continue;
-						if (first_stream == streams.size() || streams[stream_index]->public_states()[cursors[stream_index]].id < streams[first_stream]->public_states()[cursors[first_stream]].id)
+						if (first_stream == streams.size() ||
+							streams[stream_index]->public_state_records()[cursors[stream_index]].id <
+								streams[first_stream]->public_state_records()[cursors[first_stream]].id)
 							first_stream = stream_index;
 					}
 					if (first_stream == streams.size())
 						break;
-					const auto id = streams[first_stream]->public_states()[cursors[first_stream]].id;
-					const auto& first_candidate = streams[first_stream]->public_states()[cursors[first_stream]];
-					record_discovery_descriptor_copy(first_candidate, diagnostics);
-					output.push_back(first_candidate);
+					const auto id = streams[first_stream]->public_state_records()[cursors[first_stream]].id;
+					std::size_t selected_stream = first_stream;
+					std::size_t selected_index = cursors[first_stream];
 					for (std::size_t stream_index = 0U; stream_index < streams.size(); ++stream_index)
 					{
 						const auto& stream = *streams[stream_index];
-						if (cursors[stream_index] == stream.public_state_count() || stream.public_states()[cursors[stream_index]].id != id)
+						if (cursors[stream_index] == stream.public_state_count())
 							continue;
-						const auto& candidate = stream.public_states()[cursors[stream_index]];
-						if (!MultiwaySolverCoordinator::public_state_candidates_compatible(output.back(), candidate))
+						const auto& candidate = stream.public_state_records()[cursors[stream_index]];
+						if (candidate.id != id)
+							continue;
+						const auto& selected = streams[selected_stream]->public_state_records()[selected_index];
+						if (!record_compatible(*streams[selected_stream], selected, stream, candidate))
 							throw std::invalid_argument("multiway discovery merge found conflicting public-state descriptors");
-						if (public_state_candidate_less(candidate, output.back()))
+						if (discovery_record_less(candidate, selected))
 						{
-							record_discovery_descriptor_copy(candidate, diagnostics);
-							output.back() = candidate;
+							selected_stream = stream_index;
+							selected_index = cursors[stream_index];
 						}
 						++cursors[stream_index];
 					}
+					auto& selected = *streams[selected_stream];
+					output.push_back(selected.materialize_public_state(selected_index));
+					record_discovery_descriptor_copy(output.back(), diagnostics);
 				}
 			}
 			diagnostics.public_state_merge_nanoseconds = static_cast<std::uint64_t>(
@@ -362,8 +603,8 @@ namespace texas::solver::multiway
 			const auto less = [&streams, &cursors](std::size_t left, std::size_t right) {
 				const auto& left_stream = *streams[left];
 				const auto& right_stream = *streams[right];
-				const auto& left_state = left_stream.public_states()[cursors[left]];
-				const auto& right_state = right_stream.public_states()[cursors[right]];
+					const auto& left_state = left_stream.public_state_records()[cursors[left]];
+					const auto& right_state = right_stream.public_state_records()[cursors[right]];
 				return left_state.id != right_state.id ? left_state.id < right_state.id : left < right;
 			};
 			for (std::size_t stream_index = 0U; stream_index < streams.size(); ++stream_index)
@@ -373,35 +614,33 @@ namespace texas::solver::multiway
 			}
 			while (active_count != 0U)
 			{
-				const auto id = streams[tournament[0U]]->public_states()[cursors[tournament[0U]]].id;
-				const auto first_stream = tournament[0U];
-				const auto& first_candidate = streams[first_stream]->public_states()[cursors[first_stream]];
-				record_discovery_descriptor_copy(first_candidate, diagnostics);
-				output.push_back(first_candidate);
-				bool first_candidate_in_group = true;
+				const auto id = streams[tournament[0U]]->public_state_records()[cursors[tournament[0U]]].id;
+				std::size_t selected_stream = tournament[0U];
+				std::size_t selected_index = cursors[selected_stream];
 				while (active_count != 0U)
 				{
 					const auto stream_index = tournament[0U];
 					const auto& stream = *streams[stream_index];
-					if (stream.public_states()[cursors[stream_index]].id != id)
+					const auto candidate_index = cursors[stream_index];
+					const auto& candidate = stream.public_state_records()[candidate_index];
+					if (candidate.id != id)
 						break;
-					const auto& candidate = stream.public_states()[cursors[stream_index]];
-					if (!first_candidate_in_group)
+					const auto& selected = streams[selected_stream]->public_state_records()[selected_index];
+					if (!record_compatible(*streams[selected_stream], selected, stream, candidate))
+						throw std::invalid_argument("multiway discovery merge found conflicting public-state descriptors");
+					if (discovery_record_less(candidate, selected))
 					{
-						if (!MultiwaySolverCoordinator::public_state_candidates_compatible(output.back(), candidate))
-							throw std::invalid_argument("multiway discovery merge found conflicting public-state descriptors");
-						if (public_state_candidate_less(candidate, output.back()))
-						{
-							record_discovery_descriptor_copy(candidate, diagnostics);
-							output.back() = candidate;
-						}
+						selected_stream = stream_index;
+						selected_index = candidate_index;
 					}
-					first_candidate_in_group = false;
 					++cursors[stream_index];
 					tournament_advance(
 						tournament, active_count,
 						cursors[stream_index] == stream.public_state_count(), less);
 				}
+				auto& selected = *streams[selected_stream];
+				output.push_back(selected.materialize_public_state(selected_index));
+				record_discovery_descriptor_copy(output.back(), diagnostics);
 			}
 			diagnostics.public_state_merge_nanoseconds = static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -677,14 +916,174 @@ namespace texas::solver::multiway
 	bool MultiwayDiscoveryStream::try_append_public_state(const MultiwayPublicStateDescriptor& state)
 	{
 		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.discovery.append_public_state");
-		if (public_states_.size() >= public_state_capacity_)
-		{
+		return try_append_public_state(MultiwayPublicBuilder::view_of(state));
+	}
+
+	bool MultiwayDiscoveryStream::try_append_public_state(const MultiwayPublicStateView& state)
+	{
+		TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.discovery.append_public_state_view");
+		const auto fail_capacity = [this]() noexcept {
 			overflowed_ = true;
 			public_state_capacity_exhausted_ = true;
 			return false;
+		};
+		if (public_state_records_.size() >= public_state_capacity_ ||
+			(!allow_payload_growth_ && (history_arena_.size() > history_entry_capacity_ ||
+				state.history_count > history_entry_capacity_ - history_arena_.size() ||
+				menu_arena_.size() > menu_entry_capacity_ ||
+				state.legal_action_count > menu_entry_capacity_ - menu_arena_.size())))
+			return fail_capacity();
+		if (state.id == nullptr || state.parent_id == nullptr || state.incoming_edge == nullptr ||
+			state.canonical_history_id == nullptr || state.board_runout == nullptr ||
+			((state.betting == nullptr) == (state.fixed_betting == nullptr)) ||
+			(state.history_count != 0U && state.history == nullptr) ||
+			(state.board_count != 0U && state.board == nullptr) ||
+			(state.legal_action_count != 0U && state.legal_actions == nullptr))
+			throw std::invalid_argument("multiway discovery public-state view is incomplete");
+		if (state.board_count > 5U || state.legal_action_count > MULTIWAY_MAX_TRAVERSAL_ACTIONS)
+			throw std::length_error("multiway discovery public-state view exceeds fixed capacity");
+		if (state.history_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+			sizeof(MultiwayPublicHistoryEntry))
+			throw std::length_error("multiway discovery history length is not representable");
+		if (state.legal_action_count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
+			sizeof(MultiwayActionDescriptor))
+			throw std::length_error("multiway discovery menu length is not representable");
+		if (state.history_count > std::numeric_limits<std::size_t>::max() - history_arena_.size() ||
+			state.legal_action_count > std::numeric_limits<std::size_t>::max() - menu_arena_.size())
+			throw std::length_error("multiway discovery payload capacity overflows size_t");
+
+		MultiwayDiscoveryRecord record;
+		record.id = *state.id;
+		record.parent_id = *state.parent_id;
+		record.canonical_history_id = *state.canonical_history_id;
+		copy_discovery_betting(state, record.betting);
+		record.board_runout = *state.board_runout;
+		record.board_count = static_cast<std::uint8_t>(state.board_count);
+		if (state.board_count != 0U)
+			std::copy_n(state.board, state.board_count, record.board.begin());
+		record.legal_action_count = static_cast<std::uint8_t>(state.legal_action_count);
+		record.history_count = state.history_count;
+		record.history_offset = history_arena_.size();
+		record.legal_action_offset = menu_arena_.size();
+		record.incoming_kind = state.incoming_edge->kind;
+		record.incoming_action = state.incoming_edge->action;
+		record.dealt_card = state.incoming_edge->dealt_card;
+		if (state.incoming_edge->dealt_cards.size() > record.dealt_cards.size() ||
+			state.incoming_edge->transition_board.size() > record.transition_board.size())
+			throw std::length_error("multiway discovery parent edge exceeds fixed capacity");
+		record.dealt_card_count = static_cast<std::uint8_t>(state.incoming_edge->dealt_cards.size());
+		record.transition_board_count = static_cast<std::uint8_t>(state.incoming_edge->transition_board.size());
+		if (record.dealt_card_count != 0U)
+			std::copy(state.incoming_edge->dealt_cards.begin(), state.incoming_edge->dealt_cards.end(), record.dealt_cards.begin());
+		if (record.transition_board_count != 0U)
+			std::copy(state.incoming_edge->transition_board.begin(), state.incoming_edge->transition_board.end(), record.transition_board.begin());
+		const auto required_history_size = history_arena_.size() + state.history_count;
+		const auto required_menu_size = menu_arena_.size() + state.legal_action_count;
+		std::vector<MultiwayPublicHistoryEntry> staged_history;
+		const auto* history_source = state.history;
+		if (pointer_starts_in_vector(history_arena_, history_source))
+		{
+			staged_history.assign(state.history, state.history + state.history_count);
+			history_source = staged_history.data();
 		}
-		public_states_.push_back(state);
+		std::vector<MultiwayActionDescriptor> staged_menu;
+		const auto* menu_source = state.legal_actions;
+		if (pointer_starts_in_vector(menu_arena_, menu_source))
+		{
+			staged_menu.assign(state.legal_actions, state.legal_actions + state.legal_action_count);
+			menu_source = staged_menu.data();
+		}
+		if (required_history_size > history_arena_.capacity() || required_menu_size > menu_arena_.capacity())
+		{
+			if (!allow_payload_growth_)
+				return fail_capacity();
+			if (required_history_size > history_arena_.capacity())
+				history_arena_.reserve(required_history_size);
+			if (required_menu_size > menu_arena_.capacity())
+				menu_arena_.reserve(required_menu_size);
+		}
+		const auto old_history_size = history_arena_.size();
+		const auto old_menu_size = menu_arena_.size();
+		try
+		{
+			if (state.history_count != 0U)
+				history_arena_.insert(history_arena_.end(), history_source, history_source + state.history_count);
+			if (state.legal_action_count != 0U)
+				menu_arena_.insert(menu_arena_.end(), menu_source, menu_source + state.legal_action_count);
+			public_state_records_.push_back(record);
+		}
+		catch (...)
+		{
+			history_arena_.resize(old_history_size);
+			menu_arena_.resize(old_menu_size);
+			throw;
+		}
+		compatibility_public_states_current_ = false;
 		return true;
+	}
+
+	MultiwayPublicStateDescriptor MultiwayDiscoveryStream::materialize_public_state(std::size_t index) const
+	{
+		const auto& record = public_state_records_[index];
+		MultiwayPublicParentEdge edge;
+		edge.dealt_cards.reserve(3U);
+		edge.transition_board.reserve(5U);
+		if (record.dealt_card_count != 0U)
+			edge.dealt_cards.assign(record.dealt_cards.begin(), record.dealt_cards.begin() + record.dealt_card_count);
+		if (record.transition_board_count != 0U)
+			edge.transition_board.assign(record.transition_board.begin(), record.transition_board.begin() + record.transition_board_count);
+		edge.kind = record.incoming_kind;
+		edge.action = record.incoming_action;
+		edge.dealt_card = record.dealt_card;
+		const auto* history = record.history_count == 0U
+			? nullptr
+			: history_arena_.data() + record.history_offset;
+		const auto* actions = record.legal_action_count == 0U
+			? nullptr
+			: menu_arena_.data() + record.legal_action_offset;
+		MultiwayPublicStateDescriptor result;
+		result.id = record.id;
+		result.parent_id = record.parent_id;
+		result.incoming_edge = std::move(edge);
+		result.canonical_history_id = record.canonical_history_id;
+		const auto copy_values = [](auto& destination, const auto& source, std::size_t count) {
+			if (count != 0U)
+				destination.assign(source.begin(), source.begin() + count);
+		};
+		copy_values(result.betting.stacks, record.betting.stacks, record.betting.stacks_count);
+		copy_values(result.betting.contributions, record.betting.contributions, record.betting.contributions_count);
+		copy_values(result.betting.street_contributions, record.betting.street_contributions, record.betting.street_contributions_count);
+		copy_values(result.betting.folded, record.betting.folded, record.betting.folded_count);
+		copy_values(result.betting.all_in, record.betting.all_in, record.betting.all_in_count);
+		copy_values(result.betting.may_raise, record.betting.may_raise, record.betting.may_raise_count);
+		copy_values(result.betting.pending, record.betting.pending, record.betting.pending_count);
+		copy_values(result.betting.has_acted, record.betting.has_acted, record.betting.has_acted_count);
+		copy_values(result.betting.bet_faced_when_acted, record.betting.bet_faced_when_acted, record.betting.bet_faced_when_acted_count);
+		result.betting.current_player = record.betting.current_player;
+		result.betting.last_aggressor = record.betting.last_aggressor;
+		result.betting.current_bet = record.betting.current_bet;
+		result.betting.last_full_raise_size = record.betting.last_full_raise_size;
+		result.betting.big_blind = record.betting.big_blind;
+		result.betting.street = record.betting.street;
+		result.board_runout = record.board_runout;
+		copy_values(result.board, record.board, record.board_count);
+		if (record.history_count != 0U)
+			result.history.assign(history, history + record.history_count);
+		if (record.legal_action_count != 0U)
+			result.legal_actions.assign(actions, actions + record.legal_action_count);
+		return result;
+	}
+
+	const std::vector<MultiwayPublicStateDescriptor>& MultiwayDiscoveryStream::public_states() const
+	{
+		if (compatibility_public_states_current_)
+			return compatibility_public_states_;
+		compatibility_public_states_.clear();
+		compatibility_public_states_.reserve(public_state_records_.size());
+		for (std::size_t index = 0U; index < public_state_records_.size(); ++index)
+			compatibility_public_states_.push_back(materialize_public_state(index));
+		compatibility_public_states_current_ = true;
+		return compatibility_public_states_;
 	}
 
 	bool MultiwayDiscoveryStream::try_append_row(const MultiwaySparseRowShape& shape) noexcept
@@ -702,7 +1101,11 @@ namespace texas::solver::multiway
 
 	void MultiwayDiscoveryStream::rewind() noexcept
 	{
-		public_states_.clear();
+		compatibility_public_states_current_ = false;
+		public_state_records_.clear();
+		history_arena_.clear();
+		menu_arena_.clear();
+		rewind_order_scratch_.clear();
 		rows_.clear();
 		overflowed_ = false;
 		public_state_capacity_exhausted_ = false;
@@ -719,7 +1122,68 @@ namespace texas::solver::multiway
 		std::uint64_t leaf_visits,
 		std::uint64_t missing_lookup_requests) noexcept
 	{
-		public_states_.resize(std::min(public_state_count, public_states_.size()));
+		compatibility_public_states_current_ = false;
+		const auto retained_record_count = std::min(public_state_count, public_state_records_.size());
+		std::size_t retained_history_entries = 0U;
+		std::size_t retained_menu_entries = 0U;
+		for (std::size_t index = 0U; index < retained_record_count; ++index)
+		{
+			const auto& record = public_state_records_[index];
+			if (record.history_offset > history_arena_.size() ||
+				record.history_count > history_arena_.size() - record.history_offset ||
+				record.legal_action_offset > menu_arena_.size() ||
+				record.legal_action_count > menu_arena_.size() - record.legal_action_offset ||
+				record.history_count > history_arena_.size() - retained_history_entries ||
+				record.legal_action_count > menu_arena_.size() - retained_menu_entries)
+			{
+				return;
+			}
+			retained_history_entries += record.history_count;
+			retained_menu_entries += record.legal_action_count;
+		}
+		public_state_records_.resize(retained_record_count);
+
+		rewind_order_scratch_.resize(retained_record_count);
+		for (std::size_t index = 0U; index < retained_record_count; ++index)
+			rewind_order_scratch_[index] = index;
+		std::sort(rewind_order_scratch_.begin(), rewind_order_scratch_.end(), [this](std::size_t left, std::size_t right) {
+			if (public_state_records_[left].history_offset != public_state_records_[right].history_offset)
+				return public_state_records_[left].history_offset < public_state_records_[right].history_offset;
+			return left < right;
+		});
+		std::size_t compacted_history_size = 0U;
+		for (const auto index : rewind_order_scratch_)
+		{
+			auto& record = public_state_records_[index];
+			const auto source_offset = record.history_offset;
+			if (source_offset != compacted_history_size)
+				for (std::size_t entry = 0U; entry < record.history_count; ++entry)
+					history_arena_[compacted_history_size + entry] = history_arena_[source_offset + entry];
+			record.history_offset = compacted_history_size;
+			compacted_history_size += record.history_count;
+		}
+		history_arena_.resize(compacted_history_size);
+
+		for (std::size_t index = 0U; index < retained_record_count; ++index)
+			rewind_order_scratch_[index] = index;
+		std::sort(rewind_order_scratch_.begin(), rewind_order_scratch_.end(), [this](std::size_t left, std::size_t right) {
+			if (public_state_records_[left].legal_action_offset != public_state_records_[right].legal_action_offset)
+				return public_state_records_[left].legal_action_offset < public_state_records_[right].legal_action_offset;
+			return left < right;
+		});
+		std::size_t compacted_menu_size = 0U;
+		for (const auto index : rewind_order_scratch_)
+		{
+			auto& record = public_state_records_[index];
+			const auto source_offset = record.legal_action_offset;
+			if (source_offset != compacted_menu_size)
+				for (std::size_t action = 0U; action < record.legal_action_count; ++action)
+					menu_arena_[compacted_menu_size + action] = menu_arena_[source_offset + action];
+			record.legal_action_offset = compacted_menu_size;
+			compacted_menu_size += record.legal_action_count;
+		}
+		menu_arena_.resize(compacted_menu_size);
+		rewind_order_scratch_.clear();
 		rows_.resize(std::min(row_count, rows_.size()));
 		terminal_visits_ = terminal_visits;
 		leaf_visits_ = leaf_visits;
@@ -729,14 +1193,27 @@ namespace texas::solver::multiway
 	MultiwayMemoryComponent MultiwayDiscoveryStream::memory_snapshot() const noexcept
 	{
 		MultiwayMemoryComponent result;
-		result.add_buffer(public_states_.size(), public_states_.capacity(), sizeof(MultiwayPublicStateDescriptor));
-		for (const auto& state : public_states_)
+		result.add_buffer(public_state_records_.size(), public_state_records_.capacity(), sizeof(MultiwayDiscoveryRecord));
+		result.add_buffer(history_arena_.size(), history_arena_.capacity(), sizeof(MultiwayPublicHistoryEntry));
+		result.add_buffer(menu_arena_.size(), menu_arena_.capacity(), sizeof(MultiwayActionDescriptor));
+		result.add_buffer(rewind_order_scratch_.size(), rewind_order_scratch_.capacity(), sizeof(std::size_t));
+		result.add_buffer(compatibility_public_states_.size(), compatibility_public_states_.capacity(), sizeof(MultiwayPublicStateDescriptor));
+		for (const auto& state : compatibility_public_states_)
 		{
 			result.add_buffer(state.incoming_edge.dealt_cards.size(), state.incoming_edge.dealt_cards.capacity(), sizeof(std::uint8_t));
 			result.add_buffer(state.incoming_edge.transition_board.size(), state.incoming_edge.transition_board.capacity(), sizeof(std::uint8_t));
 			result.add_buffer(state.board.size(), state.board.capacity(), sizeof(std::uint8_t));
 			result.add_buffer(state.history.size(), state.history.capacity(), sizeof(MultiwayPublicHistoryEntry));
 			result.add_buffer(state.legal_actions.size(), state.legal_actions.capacity(), sizeof(MultiwayActionDescriptor));
+			result.add_buffer(state.betting.stacks.size(), state.betting.stacks.capacity(), sizeof(int));
+			result.add_buffer(state.betting.contributions.size(), state.betting.contributions.capacity(), sizeof(int));
+			result.add_buffer(state.betting.street_contributions.size(), state.betting.street_contributions.capacity(), sizeof(int));
+			result.add_buffer(state.betting.folded.size(), state.betting.folded.capacity(), sizeof(std::uint8_t));
+			result.add_buffer(state.betting.all_in.size(), state.betting.all_in.capacity(), sizeof(std::uint8_t));
+			result.add_buffer(state.betting.may_raise.size(), state.betting.may_raise.capacity(), sizeof(std::uint8_t));
+			result.add_buffer(state.betting.pending.size(), state.betting.pending.capacity(), sizeof(std::uint8_t));
+			result.add_buffer(state.betting.has_acted.size(), state.betting.has_acted.capacity(), sizeof(std::uint8_t));
+			result.add_buffer(state.betting.bet_faced_when_acted.size(), state.betting.bet_faced_when_acted.capacity(), sizeof(int));
 		}
 		result.add_buffer(rows_.size(), rows_.capacity(), sizeof(MultiwaySparseRowShape));
 		return result;
@@ -744,7 +1221,8 @@ namespace texas::solver::multiway
 
 	void MultiwayDiscoveryStream::sort_fixed_order() noexcept
 	{
-		std::sort(public_states_.begin(), public_states_.end(), public_state_candidate_less);
+		compatibility_public_states_current_ = false;
+		std::sort(public_state_records_.begin(), public_state_records_.end(), discovery_record_less);
 		std::sort(rows_.begin(), rows_.end(), row_shape_less);
 	}
 
@@ -757,12 +1235,14 @@ namespace texas::solver::multiway
 		}
 		{
 			TEXASSOLVER_TRACY_ZONE_SCOPED("mw.worker.discovery.deduplicate_public_states");
-			auto public_state_output = public_states_.begin();
-			for (auto candidate = public_states_.begin(); candidate != public_states_.end(); ++candidate)
+			auto public_state_output = public_state_records_.begin();
+			for (auto candidate = public_state_records_.begin(); candidate != public_state_records_.end(); ++candidate)
 			{
-				if (public_state_output != public_states_.begin() && (public_state_output - 1)->id == candidate->id)
+				if (public_state_output != public_state_records_.begin() &&
+					(public_state_output - 1)->id == candidate->id)
 				{
-					if (!MultiwaySolverCoordinator::public_state_candidates_compatible(*(public_state_output - 1), *candidate))
+					if (!record_compatible(
+						*this, *(public_state_output - 1), *this, *candidate))
 						throw std::invalid_argument("multiway worker discovery found conflicting public-state descriptors");
 					continue;
 				}
@@ -770,7 +1250,7 @@ namespace texas::solver::multiway
 					*public_state_output = std::move(*candidate);
 				++public_state_output;
 			}
-			public_states_.erase(public_state_output, public_states_.end());
+			public_state_records_.erase(public_state_output, public_state_records_.end());
 		}
 
 		{

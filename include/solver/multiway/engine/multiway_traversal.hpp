@@ -26,6 +26,7 @@
 #include <memory>
 #include <limits>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -80,6 +81,83 @@ namespace texas::solver::multiway
 	};
 #pragma pack(pop)
 
+	/** Fixed discovery metadata; history and legal menus use stream-owned arenas. */
+#pragma pack(push, 8)
+	struct MultiwayDiscoveryBettingSnapshot
+	{
+		std::array<int, kMultiwayFixedMaxSeats> stacks{};
+		std::array<int, kMultiwayFixedMaxSeats> contributions{};
+		std::array<int, kMultiwayFixedMaxSeats> street_contributions{};
+		std::array<std::uint8_t, kMultiwayFixedMaxSeats> folded{};
+		std::array<std::uint8_t, kMultiwayFixedMaxSeats> all_in{};
+		std::array<std::uint8_t, kMultiwayFixedMaxSeats> may_raise{};
+		std::array<std::uint8_t, kMultiwayFixedMaxSeats> pending{};
+		std::array<std::uint8_t, kMultiwayFixedMaxSeats> has_acted{};
+		std::array<int, kMultiwayFixedMaxSeats> bet_faced_when_acted{};
+		std::uint8_t stacks_count = 0U;
+		std::uint8_t contributions_count = 0U;
+		std::uint8_t street_contributions_count = 0U;
+		std::uint8_t folded_count = 0U;
+		std::uint8_t all_in_count = 0U;
+		std::uint8_t may_raise_count = 0U;
+		std::uint8_t pending_count = 0U;
+		std::uint8_t has_acted_count = 0U;
+		std::uint8_t bet_faced_when_acted_count = 0U;
+		core::PlayerId current_player = -1;
+		core::PlayerId last_aggressor = -1;
+		int current_bet = 0;
+		int last_full_raise_size = 0;
+		int big_blind = 0;
+		Street street = Street::Flop;
+	};
+
+	struct MultiwayDiscoveryRecord
+	{
+		MultiwayPublicStateId id{};
+		MultiwayPublicStateId parent_id{};
+		std::uint64_t canonical_history_id = 0U;
+		MultiwayPublicParentEdgeKind incoming_kind = MultiwayPublicParentEdgeKind::None;
+		MultiwayActionDescriptor incoming_action{};
+		std::uint8_t dealt_card = 0U;
+		std::array<std::uint8_t, 3U> dealt_cards{};
+		std::uint8_t dealt_card_count = 0U;
+		std::array<std::uint8_t, 5U> transition_board{};
+		std::uint8_t transition_board_count = 0U;
+		MultiwayDiscoveryBettingSnapshot betting{};
+		std::array<std::uint8_t, 5U> board{};
+		std::uint8_t board_count = 0U;
+		MultiwayBoardRunoutState board_runout{};
+		std::size_t history_offset = 0U;
+		std::size_t history_count = 0U;
+		std::size_t legal_action_offset = 0U;
+		std::uint8_t legal_action_count = 0U;
+	};
+#pragma pack(pop)
+
+	[[nodiscard]] inline std::size_t multiway_discovery_history_capacity(
+		std::size_t public_state_capacity,
+		std::size_t history_entries_per_state)
+	{
+		if (public_state_capacity != 0U &&
+			history_entries_per_state > std::numeric_limits<std::size_t>::max() / public_state_capacity)
+		{
+			throw std::length_error("multiway discovery history capacity overflows size_t");
+		}
+		return public_state_capacity * history_entries_per_state;
+	}
+
+	[[nodiscard]] inline std::size_t multiway_discovery_menu_capacity(
+		std::size_t public_state_capacity,
+		std::size_t menu_entries_per_state = MULTIWAY_MAX_TRAVERSAL_ACTIONS)
+	{
+		if (public_state_capacity != 0U &&
+			menu_entries_per_state > std::numeric_limits<std::size_t>::max() / public_state_capacity)
+		{
+			throw std::length_error("multiway discovery menu capacity overflows size_t");
+		}
+		return public_state_capacity * menu_entries_per_state;
+	}
+
 	/** Reusable dynamic scratch backing bounded worker traversal frames. */
 #pragma pack(push, 8)
 	struct MultiwayTraversalScratch
@@ -120,21 +198,49 @@ namespace texas::solver::multiway
 	/** Bounded worker-local stream of newly discovered states and solver rows. */
 	class MultiwayDiscoveryStream
 	{
+	private:
+		struct AllowPayloadGrowthTag {};
+
 	public:
 		/** Reserves matching public-state and row capacities. */
 		explicit MultiwayDiscoveryStream(std::size_t capacity = 0U)
 			: MultiwayDiscoveryStream(capacity, capacity) {}
 
-		/** Reserves separate capacities for discovered states and rows. */
-		MultiwayDiscoveryStream(std::size_t public_state_capacity, std::size_t row_capacity)
-			: public_state_capacity_(public_state_capacity), row_capacity_(row_capacity)
+		/** Reserves bounded records, history/menu arenas, and row capacity. */
+		MultiwayDiscoveryStream(
+			std::size_t public_state_capacity,
+			std::size_t row_capacity,
+			std::size_t history_entry_capacity,
+			std::size_t menu_entry_capacity)
+			: public_state_capacity_(public_state_capacity), row_capacity_(row_capacity),
+			  history_entry_capacity_(history_entry_capacity), menu_entry_capacity_(menu_entry_capacity),
+			  allow_payload_growth_(false)
 		{
-			public_states_.reserve(public_state_capacity_);
+			public_state_records_.reserve(public_state_capacity_);
+			history_arena_.reserve(history_entry_capacity_);
+			menu_arena_.reserve(menu_entry_capacity_);
+			rewind_order_scratch_.reserve(public_state_capacity_);
 			rows_.reserve(row_capacity_);
 		}
+		/** Reserves a bounded action-menu arena for the supported menu width. */
+		MultiwayDiscoveryStream(
+			std::size_t public_state_capacity,
+			std::size_t row_capacity,
+			std::size_t history_entry_capacity)
+			: MultiwayDiscoveryStream(
+				public_state_capacity, row_capacity, history_entry_capacity,
+				multiway_discovery_menu_capacity(public_state_capacity)) {}
+		/** Uses the supported decision-depth bound for empty-root histories. */
+		MultiwayDiscoveryStream(std::size_t public_state_capacity, std::size_t row_capacity)
+			: MultiwayDiscoveryStream(
+				public_state_capacity, row_capacity,
+				multiway_discovery_history_capacity(public_state_capacity, MULTIWAY_MAX_DECISION_DEPTH),
+				multiway_discovery_menu_capacity(public_state_capacity), AllowPayloadGrowthTag{}) {}
 
 		/** Appends a discovered public state if the bounded stream has capacity. */
 		[[nodiscard]] bool try_append_public_state(const MultiwayPublicStateDescriptor& state);
+		/** Copies a borrowed traversal view into fixed metadata and payload arenas. */
+		[[nodiscard]] bool try_append_public_state(const MultiwayPublicStateView& state);
 		/** Appends an infoset row shape if the bounded stream has capacity. */
 		[[nodiscard]] bool try_append_row(const MultiwaySparseRowShape& shape) noexcept;
 		/** Clears buffered values and capacity-exhaustion flags. */
@@ -146,9 +252,14 @@ namespace texas::solver::multiway
 		[[nodiscard]] bool overflowed() const noexcept { return overflowed_; }
 		[[nodiscard]] bool public_state_capacity_exhausted() const noexcept { return public_state_capacity_exhausted_; }
 		[[nodiscard]] bool row_capacity_exhausted() const noexcept { return row_capacity_exhausted_; }
-		[[nodiscard]] const std::vector<MultiwayPublicStateDescriptor>& public_states() const noexcept { return public_states_; }
+		[[nodiscard]] const std::vector<MultiwayDiscoveryRecord>& public_state_records() const noexcept { return public_state_records_; }
+		[[nodiscard]] const std::vector<MultiwayPublicHistoryEntry>& history_arena() const noexcept { return history_arena_; }
+		[[nodiscard]] const std::vector<MultiwayActionDescriptor>& menu_arena() const noexcept { return menu_arena_; }
+		[[nodiscard]] MultiwayPublicStateDescriptor materialize_public_state(std::size_t index) const;
+		/** Cold compatibility snapshot; reacquire after any stream mutation. */
+		[[nodiscard]] const std::vector<MultiwayPublicStateDescriptor>& public_states() const;
 		[[nodiscard]] const std::vector<MultiwaySparseRowShape>& rows() const noexcept { return rows_; }
-		[[nodiscard]] std::size_t public_state_count() const noexcept { return public_states_.size(); }
+		[[nodiscard]] std::size_t public_state_count() const noexcept { return public_state_records_.size(); }
 		[[nodiscard]] std::size_t row_count() const noexcept { return rows_.size(); }
 		[[nodiscard]] MultiwayMemoryComponent memory_snapshot() const noexcept;
 		[[nodiscard]] std::uint64_t terminal_visits() const noexcept { return terminal_visits_; }
@@ -166,12 +277,37 @@ namespace texas::solver::multiway
 			std::uint64_t missing_lookup_requests) noexcept;
 
 	private:
+		friend class MultiwayRootBatchRunner;
+		MultiwayDiscoveryStream(
+			std::size_t public_state_capacity,
+			std::size_t row_capacity,
+			std::size_t history_entry_capacity,
+			std::size_t menu_entry_capacity,
+			AllowPayloadGrowthTag)
+			: public_state_capacity_(public_state_capacity), row_capacity_(row_capacity),
+			  history_entry_capacity_(history_entry_capacity), menu_entry_capacity_(menu_entry_capacity),
+			  allow_payload_growth_(true)
+		{
+			public_state_records_.reserve(public_state_capacity_);
+			history_arena_.reserve(history_entry_capacity_);
+			menu_arena_.reserve(menu_entry_capacity_);
+			rewind_order_scratch_.reserve(public_state_capacity_);
+			rows_.reserve(row_capacity_);
+		}
 		std::size_t public_state_capacity_ = 0U;
 		std::size_t row_capacity_ = 0U;
+		std::size_t history_entry_capacity_ = 0U;
+		std::size_t menu_entry_capacity_ = 0U;
+		bool allow_payload_growth_ = false;
 		bool overflowed_ = false;
 		bool public_state_capacity_exhausted_ = false;
 		bool row_capacity_exhausted_ = false;
-		std::vector<MultiwayPublicStateDescriptor> public_states_;
+		std::vector<MultiwayDiscoveryRecord> public_state_records_;
+		std::vector<MultiwayPublicHistoryEntry> history_arena_;
+		std::vector<MultiwayActionDescriptor> menu_arena_;
+		std::vector<std::size_t> rewind_order_scratch_;
+		mutable std::vector<MultiwayPublicStateDescriptor> compatibility_public_states_;
+		mutable bool compatibility_public_states_current_ = false;
 		std::vector<MultiwaySparseRowShape> rows_;
 		std::uint64_t terminal_visits_ = 0U;
 		std::uint64_t leaf_visits_ = 0U;
@@ -299,6 +435,8 @@ namespace texas::solver::multiway
 
 		/** @brief Reserves variable-length traversal scratch before worker dispatch. */
 		void prepare_scratch(MultiwayTraversalScratch& scratch) const;
+		/** Maximum history count held by any discovered traversal state. */
+		[[nodiscard]] std::size_t max_history_entries_per_state() const noexcept;
 
 		/** Returns the optional selector used for continuation-policy choices. */
 		[[nodiscard]] const MultiwayFixedContinuationSelector* continuation_selector() const noexcept
@@ -588,7 +726,13 @@ namespace texas::solver::multiway
 				std::size_t worker_index,
 				MultiwayWorkerStreamCapacities capacities,
 				const MultiwayRootExternalSamplingTraversal& traversal)
-				: stream(worker_index, capacities.regret_delta_entries), continuation_stream(worker_index, capacities.continuation_delta_entries), discovery(capacities.discovery_public_states, capacities.discovery_rows)
+				: stream(worker_index, capacities.regret_delta_entries), continuation_stream(worker_index, capacities.continuation_delta_entries),
+				  discovery(
+					  capacities.discovery_public_states, capacities.discovery_rows,
+					  multiway_discovery_history_capacity(
+						  capacities.discovery_public_states,
+						  traversal.max_history_entries_per_state()),
+					  multiway_discovery_menu_capacity(capacities.discovery_public_states))
 			{
 				action_menu_scratch.reserve(MULTIWAY_MAX_TRAVERSAL_ACTIONS + 8U);
 				traversal.prepare_scratch(traversal_scratch);

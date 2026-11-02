@@ -523,6 +523,10 @@ namespace texas::solver::multiway
 				config.runtime_limits.max_decision_depth);
 			inputs.traversal_scratch_bytes_per_worker =
 				multiway_traversal_scratch_bytes(traversal_history_capacity);
+			inputs.discovery_history_entries_per_worker = saturating_multiply(
+				limits.discovery_public_state_capacity(), traversal_history_capacity);
+			inputs.discovery_menu_entries_per_worker = saturating_multiply(
+				limits.discovery_public_state_capacity(), MULTIWAY_MAX_TRAVERSAL_ACTIONS);
 			inputs.continuation_cache_bytes = config.runtime_limits.continuation_cache_bytes;
 			if (config.leaf_evaluator != nullptr && config.leaf_evaluator->evaluate == &evaluate_multiway_rollout_leaf && config.leaf_evaluator->context != nullptr)
 			{

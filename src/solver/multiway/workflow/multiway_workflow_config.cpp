@@ -212,6 +212,12 @@ namespace texas::solver::multiway
 		MultiwayMemoryInputs memory_inputs;
 		memory_inputs.traversal_scratch_bytes_per_worker =
 			multiway_traversal_scratch_bytes(config.max_decision_depth);
+		memory_inputs.discovery_history_entries_per_worker = checked_multiply(
+			config.resolved_discovery_public_state_capacity(), config.max_decision_depth,
+			"workflow discovery history capacity overflows");
+		memory_inputs.discovery_menu_entries_per_worker = checked_multiply(
+			config.resolved_discovery_public_state_capacity(), MULTIWAY_MAX_TRAVERSAL_ACTIONS,
+			"workflow discovery menu capacity overflows");
 		memory_inputs.disk_output_bytes = config.disk_space_requirement_bytes;
 		if (solver_limits.storage_backend == MultiwaySolverLimits::StorageBackend::ExternalCompactInt32)
 		{

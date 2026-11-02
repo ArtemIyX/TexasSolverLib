@@ -783,6 +783,8 @@ namespace texas::solver::multiway
 		std::uint64_t off_tree_menu_entries = 0U;
 		std::uint64_t continuation_scratch_bytes_per_worker = 0U;
 		std::uint64_t traversal_scratch_bytes_per_worker = 0U;
+		std::uint64_t discovery_history_entries_per_worker = 0U;
+		std::uint64_t discovery_menu_entries_per_worker = 0U;
 		std::uint64_t continuation_cache_bytes = 0U;
 		std::uint64_t export_action_capacity = 0U;
 		// Scratch only. Serialized output bytes belong to disk_output_bytes.
